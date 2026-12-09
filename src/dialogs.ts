@@ -1,0 +1,249 @@
+import { EXPORT_PRESETS, ExportCodec, canEncode, exportVideo, suggestMbps } from './exporter';
+import { t } from './i18n';
+import { Command, allCommands, bindingOf, comboFromEvent, comboLabel, findByBinding, resetBindings, setBinding } from './keys';
+import { clipEnd, seqEnd } from './model';
+import { appVersion, baseName, ffmpegVersion, isTauri, pickSavePath, reveal } from './platform';
+import { player } from './player';
+import { Lang, Theme, setSetting, settings } from './settings';
+import { store } from './store';
+import { button, confirmDialog, field, h, numberInput, openDialog, select, toast } from './ui';
+
+const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
+
+export function openExportDialog(): void {
+  const seq = store.seq;
+  const end = seqEnd(seq);
+  if (!end) {
+    toast(t('export.empty'), 'error');
+    return;
+  }
+  const hasMarks = seq.inPoint !== null || seq.outPoint !== null;
+  const state = {
+    preset: 'match',
+    width: seq.width,
+    height: seq.height,
+    mbps: suggestMbps(seq.width, seq.height, seq.fps),
+    codec: 'avc' as ExportCodec,
+    range: hasMarks ? 'marks' : 'all',
+  };
+  const form = h('div', { class: 'form' });
+  const render = () => {
+    const custom = () => {
+      state.preset = 'custom';
+      render();
+    };
+    form.replaceChildren(
+      field(t('export.preset'), select(state.preset, [
+        ['match', t('export.preset.match')],
+        ...EXPORT_PRESETS.map((p) => [p.id, t(`export.preset.${p.id}`)] as [string, string]),
+        ['custom', t('export.preset.custom')],
+      ], (id) => {
+        state.preset = id;
+        const preset = EXPORT_PRESETS.find((p) => p.id === id);
+        if (preset) Object.assign(state, { width: preset.width, height: preset.height, mbps: preset.mbps[seq.fps > 30 ? 1 : 0] });
+        else if (id === 'match') Object.assign(state, { width: seq.width, height: seq.height, mbps: suggestMbps(seq.width, seq.height, seq.fps) });
+        render();
+      })),
+      field(t('export.width'), numberInput(state.width, { min: 16, max: 7680, onChange: (v) => { state.width = v; custom(); } })),
+      field(t('export.height'), numberInput(state.height, { min: 16, max: 4320, onChange: (v) => { state.height = v; custom(); } })),
+      field(t('export.bitrate'), numberInput(state.mbps, { min: 1, max: 300, onChange: (v) => { state.mbps = v; custom(); } })),
+      field(t('export.codec'), select(state.codec, [['avc', 'H.264'], ['hevc', 'H.265 (HEVC)']], (v) => (state.codec = v))),
+      field(t('export.range'), select(state.range, [
+        ['all', t('export.range.all')],
+        ...(hasMarks ? [['marks', t('export.range.marks')] as [string, string]] : []),
+      ], (v) => (state.range = v))),
+      h('p', { class: 'hint' }, t('export.note', { fps: seq.fps })));
+  };
+  render();
+
+  const dlg = openDialog(t('export.title'), form, [
+    button({ icon: 'close', label: t('common.cancel'), onClick: () => dlg.close() }),
+    button({
+      icon: 'export', label: t('cmd.file.export'), class: 'primary',
+      onClick: async () => {
+        const width = even(state.width);
+        const height = even(state.height);
+        const bitrate = state.mbps * 1_000_000;
+        if (!(await canEncode(state.codec, width, height, bitrate))) {
+          toast(t('export.unsupported'), 'error');
+          return;
+        }
+        const name = `${store.path ? baseName(store.path).replace(/\.kesit$/i, '') : 'kesit'}.mp4`;
+        const path = await pickSavePath(name, t('export.fileType'), 'mp4');
+        if (!path) return;
+        dlg.close();
+        const from = state.range === 'marks' ? seq.inPoint ?? 0 : 0;
+        const to = state.range === 'marks' ? seq.outPoint ?? end : end;
+        void runExport({ path, width, height, bitrate, codec: state.codec, from, to });
+      },
+    }),
+  ]);
+}
+
+async function runExport(opts: Parameters<typeof exportVideo>[1]): Promise<void> {
+  player.pause();
+  let cancelled = false;
+  let finished = false;
+  const bar = h('progress', { max: 1, value: 0 });
+  const label = h('span', null, '0%');
+  const started = performance.now();
+  const dlg = openDialog(t('export.progress'), h('div', { class: 'form' }, bar, label), [
+    button({ icon: 'close', label: t('common.cancel'), onClick: () => dlg.close() }),
+  ], () => {
+    if (!finished) cancelled = true;
+  });
+  try {
+    const seq = structuredClone(store.seq);
+    const ok = await exportVideo(seq, opts, (done) => {
+      bar.value = done;
+      const left = done > 0.02 ? Math.round(((performance.now() - started) / 1000) * (1 / done - 1)) : null;
+      label.textContent = `${Math.round(done * 100)}%${left !== null ? ` · ${t('export.remaining', { seconds: left })}` : ''}`;
+    }, () => cancelled);
+    finished = true;
+    dlg.close();
+    if (!ok) toast(t('export.cancelled'));
+    else if (isTauri) toast(t('export.done'), 'info', { label: t('export.reveal'), icon: 'reveal', run: () => void reveal(opts.path) });
+    else toast(t('export.done'));
+  } catch (e) {
+    finished = true;
+    dlg.close();
+    toast(`${t('export.failed')}: ${e instanceof Error ? e.message : String(e)}`, 'error');
+  }
+}
+
+export function openSettingsDialog(): void {
+  const keysBox = h('div', { class: 'keys' });
+
+  const capture = (command: Command, target: HTMLButtonElement) => {
+    target.classList.add('active');
+    target.querySelector('span')!.textContent = t('settings.pressKey');
+    const onKey = async (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const combo = e.code === 'Escape' ? null : e.code === 'Backspace' ? '' : comboFromEvent(e);
+      if (combo === null && e.code !== 'Escape') return;
+      removeEventListener('keydown', onKey, true);
+      if (combo !== null) {
+        const clash = findByBinding(combo, command.id);
+        if (clash) {
+          const ok = await confirmDialog(t('settings.clashTitle'),
+            t('settings.clash', { key: comboLabel(combo), command: t(`cmd.${clash.id}`) }), t('settings.reassign'), t('common.cancel'));
+          if (!ok) return renderKeys();
+          setBinding(clash.id, '');
+        }
+        setBinding(command.id, combo);
+      }
+      renderKeys();
+    };
+    addEventListener('keydown', onKey, true);
+  };
+
+  const renderKeys = () => {
+    const groups = ['file', 'edit', 'tools', 'view', 'playback', 'marks'] as const;
+    keysBox.replaceChildren(...groups.flatMap((group) => [
+      h('h4', null, t(`group.${group}`)),
+      ...allCommands().filter((c) => c.group === group).map((command) => {
+        const binding = bindingOf(command.id);
+        const keyButton: HTMLButtonElement = button({
+          icon: 'keyboard', label: comboLabel(binding) || t('settings.noKey'), title: t('settings.change'),
+          onClick: () => capture(command, keyButton),
+        });
+        const changed = binding !== command.keys;
+        return h('div', { class: 'key-row' },
+          h('span', { class: 'key-name' }, t(`cmd.${command.id}`)), keyButton,
+          changed ? button({
+            icon: 'reset', label: t('settings.reset'),
+            onClick: () => {
+              const clash = findByBinding(command.keys, command.id);
+              if (clash) setBinding(clash.id, '');
+              setBinding(command.id, command.keys);
+              renderKeys();
+            },
+          }) : h('span', { class: 'key-pad' }));
+      }),
+    ]));
+  };
+  renderKeys();
+
+  const body = h('div', { class: 'form settings' },
+    h('h3', null, t('settings.general')),
+    field(t('settings.language'), select<Lang>(settings.lang, [['en', 'English'], ['tr', 'Türkçe']], (v) => {
+      setSetting('lang', v);
+      dlg.close();
+      openSettingsDialog();
+    })),
+    field(t('settings.theme'), select<Theme>(settings.theme, [
+      ['dark', t('settings.theme.dark')], ['light', t('settings.theme.light')], ['system', t('settings.theme.system')],
+    ], (v) => setSetting('theme', v))),
+    h('h3', null, t('settings.shortcuts')),
+    h('p', { class: 'hint' }, t('settings.keysHint')),
+    keysBox);
+
+  const dlg = openDialog(t('cmd.app.settings'), body, [
+    button({
+      icon: 'reset', label: t('settings.resetAll'),
+      onClick: () => {
+        resetBindings();
+        renderKeys();
+      },
+    }),
+    button({ icon: 'check', label: t('common.done'), class: 'primary', onClick: () => dlg.close() }),
+  ]);
+  dlg.el.classList.add('wide');
+}
+
+const RATES = ['23.976', '24', '25', '29.97', '30', '50', '59.94', '60'];
+
+export function openProjectSettingsDialog(): void {
+  const seq = store.seq;
+  const state = { width: seq.width, height: seq.height, fps: String(seq.fps) };
+  const rates = RATES.includes(state.fps) ? RATES : [...RATES, state.fps];
+  const body = h('div', { class: 'form' },
+    field(t('export.width'), numberInput(state.width, { min: 16, max: 7680, onChange: (v) => (state.width = v) })),
+    field(t('export.height'), numberInput(state.height, { min: 16, max: 4320, onChange: (v) => (state.height = v) })),
+    field(t('inspector.rate'), select(state.fps, rates.map((r) => [r, `${r} fps`] as [string, string]), (v) => (state.fps = v))),
+    h('p', { class: 'hint' }, t('project.rateNote')));
+  const dlg = openDialog(t('cmd.app.projectSettings'), body, [
+    button({ icon: 'close', label: t('common.cancel'), onClick: () => dlg.close() }),
+    button({
+      icon: 'check', label: t('common.apply'), class: 'primary',
+      onClick: () => {
+        const fps = Number(state.fps);
+        store.edit((s) => {
+          const k = fps / s.fps;
+          if (k !== 1) {
+            for (const c of s.clips) {
+              const stop = Math.round(clipEnd(c) * k);
+              c.start = Math.round(c.start * k);
+              c.len = Math.max(1, stop - c.start);
+              c.offset = Math.round(c.offset * k);
+            }
+            if (s.inPoint !== null) s.inPoint = Math.round(s.inPoint * k);
+            if (s.outPoint !== null) s.outPoint = Math.round(s.outPoint * k);
+          }
+          Object.assign(s, { width: even(state.width), height: even(state.height), fps, autoSize: false });
+        });
+        dlg.close();
+      },
+    }),
+  ]);
+}
+
+export async function openAboutDialog(): Promise<void> {
+  const [version, ffmpeg] = await Promise.all([appVersion(), ffmpegVersion()]);
+  const body = h('div', { class: 'about' },
+    h('h3', null, `Kesit ${version}`),
+    h('p', null, t('about.tagline')),
+    h('p', null, t('about.madeBy', { name: 'BAKKAL' })),
+    h('h4', null, t('about.ffmpeg')),
+    h('p', null, isTauri ? ffmpeg ?? t('about.ffmpegMissing') : t('about.ffmpegBrowser')),
+    h('h4', null, t('about.credits')),
+    h('ul', null,
+      h('li', null, 'Tauri — MIT / Apache-2.0'),
+      h('li', null, 'Mediabunny — MPL-2.0'),
+      h('li', null, 'Lucide icons — ISC'),
+      h('li', null, 'FFmpeg — LGPL / GPL')));
+  const dlg = openDialog(t('cmd.app.about'), body, [
+    button({ icon: 'check', label: t('common.done'), class: 'primary', onClick: () => dlg.close() }),
+  ]);
+}
