@@ -33,6 +33,7 @@ class Store {
 
   /** Runs one undoable edit. */
   edit(fn: (s: Sequence) => void): void {
+    this.commit();
     const before = JSON.stringify(this.seq);
     fn(this.seq);
     this.finish(before);
@@ -41,6 +42,10 @@ class Store {
   /** Starts a drag: every preview() call re-applies the edit to the state saved here. */
   begin(): void {
     this.pending = JSON.stringify(this.seq);
+  }
+
+  get previewing(): boolean {
+    return this.pending !== null;
   }
 
   preview(fn: (s: Sequence) => void): void {

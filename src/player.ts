@@ -1,56 +1,17 @@
 import type { VideoSample, VideoSampleSink } from 'mediabunny';
+import { playClip } from './audio';
+import { luts } from './luts';
 import { media } from './media';
-import { Clip, Sequence, clipEnd, seqEnd, trackById } from './model';
+import { Clip, Sequence, audioRange, mediaFrames, seqEnd, sourceAt, stepOf, trackById, visibleClips } from './model';
+import { Renderer, composite } from './render';
 import { settings } from './settings';
 import { store } from './store';
-
-export type Drawable = VideoSample | ImageBitmap;
 
 const EPS = 0.001;
 const QUEUE_FRAMES = 4;
 const AUDIO_LOOKAHEAD = 1.5;
-
-export const dbToGain = (db: number) => (db <= -60 ? 0 : Math.pow(10, db / 20));
-
-/** Draws one frame of the sequence. Shared by the preview and the export. */
-export function composite(
-  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
-  width: number,
-  height: number,
-  seq: Sequence,
-  frame: number,
-  source: (clip: Clip) => Drawable | null,
-): void {
-  ctx.globalAlpha = 1;
-  ctx.fillStyle = '#000';
-  ctx.fillRect(0, 0, width, height);
-  const k = Math.min(width / seq.width, height / seq.height);
-  const ox = (width - seq.width * k) / 2;
-  const oy = (height - seq.height * k) / 2;
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(ox, oy, seq.width * k, seq.height * k);
-  ctx.clip();
-  for (const track of seq.tracks) {
-    if (track.kind !== 'video' || track.muted) continue;
-    const clip = seq.clips.find((c) => c.track === track.id && c.start <= frame && frame < clipEnd(c));
-    if (!clip) continue;
-    const src = source(clip);
-    if (!src) continue;
-    const sw = 'displayWidth' in src ? src.displayWidth : src.width;
-    const sh = 'displayHeight' in src ? src.displayHeight : src.height;
-    const fit = Math.min(seq.width / sw, seq.height / sh) * (clip.scale / 100) * k;
-    const dw = sw * fit;
-    const dh = sh * fit;
-    const dx = ox + (seq.width / 2 + clip.x) * k - dw / 2;
-    const dy = oy + (seq.height / 2 + clip.y) * k - dh / 2;
-    ctx.globalAlpha = Math.min(1, Math.max(0, clip.opacity / 100));
-    if ('draw' in src) src.draw(ctx, dx, dy, dw, dh);
-    else ctx.drawImage(src, dx, dy, dw, dh);
-  }
-  ctx.restore();
-  ctx.globalAlpha = 1;
-}
+/** Above this rate a running decode cannot keep up, so frames are fetched one by one. */
+const MAX_STREAM_STEP = 4;
 
 /** Decodes the frames of one clip: a running stream while playing, single frames while paused. */
 class VideoReader {
@@ -163,7 +124,7 @@ class Player {
   rate = 1;
   canvas: HTMLCanvasElement | null = null;
 
-  private ctx: CanvasRenderingContext2D | null = null;
+  private renderer: Renderer | null = null;
   private readers = new Map<string, VideoReader>();
   private listeners = new Set<() => void>();
   private rafId = 0;
@@ -182,6 +143,7 @@ class Player {
       this.dropReaders();
     });
     media.onChange(() => this.invalidate());
+    luts.onChange(() => this.invalidate());
   }
 
   get fps(): number {
@@ -197,8 +159,9 @@ class Player {
   }
 
   attach(canvas: HTMLCanvasElement): void {
+    this.renderer?.dispose();
     this.canvas = canvas;
-    this.ctx = canvas.getContext('2d', { alpha: false });
+    this.renderer = new Renderer(canvas);
     this.invalidate();
   }
 
@@ -306,35 +269,40 @@ class Player {
 
   private syncReaders(seq: Sequence): void {
     const frame = this.frame;
-    const streaming = this.playing && this.rate > 0;
+    const forward = this.playing && this.rate > 0;
+    const shown = new Set(visibleClips(seq, frame));
     const needed = new Set<string>();
     for (const clip of seq.clips) {
-      const track = trackById(seq, clip.track);
-      if (!track || track.kind !== 'video' || track.muted) continue;
-      const active = clip.start <= frame && frame < clipEnd(clip);
-      const soon = streaming && clip.start > frame && clip.start - frame <= seq.fps;
-      if (!active && !soon) continue;
-      const sink = media.get(clip.media)?.vSink;
-      if (!sink) continue;
+      const active = shown.has(clip);
+      if (!active) {
+        const track = trackById(seq, clip.track);
+        const soon = forward && clip.start > frame && clip.start - frame <= seq.fps;
+        if (!soon || track?.kind !== 'video' || track.muted) continue;
+      }
+      const item = media.get(clip.media);
+      const sink = item?.vSink;
+      if (!item || !sink) continue;
       needed.add(clip.id);
       let reader = this.readers.get(clip.id);
       if (!reader) {
         reader = new VideoReader(sink, () => this.invalidate());
         this.readers.set(clip.id, reader);
       }
-      const key = `${clip.media}:${clip.start}:${clip.offset}`;
+      const step = stepOf(clip);
+      const key = `${clip.media}:${clip.start}:${clip.offset}:${step}`;
       if (reader.key !== key) {
         reader.key = key;
         reader.stopStream();
       }
-      if (streaming) {
-        const pos = Math.max(this.time * seq.fps, clip.start);
-        const srcTime = (pos - clip.start + clip.offset) / seq.fps;
-        if (!reader.streaming) reader.startStream(srcTime);
-        if (active) reader.advance(srcTime);
+      const last = mediaFrames(item.ref, seq.fps) - 1;
+      const sourceTime = (pos: number) => Math.min(Math.max(0, sourceAt(clip, pos)), last) / seq.fps;
+      if (forward && step > 0 && step <= MAX_STREAM_STEP) {
+        const time = sourceTime(active ? this.time * seq.fps : clip.start);
+        if (!reader.streaming) reader.startStream(time);
+        if (active) reader.advance(time);
       } else if (active) {
         if (reader.streaming) reader.stopStream();
-        reader.seek((frame - clip.start + clip.offset) / seq.fps);
+        reader.seek(sourceTime(frame));
       }
     }
     for (const [id, reader] of this.readers) {
@@ -352,14 +320,14 @@ class Player {
 
   private draw(seq: Sequence): void {
     const canvas = this.canvas;
-    if (!canvas || !this.ctx) return;
+    if (!canvas || !this.renderer) return;
     const w = Math.max(2, Math.round(seq.width * settings.previewScale));
     const h = Math.max(2, Math.round(seq.height * settings.previewScale));
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
       canvas.height = h;
     }
-    composite(this.ctx, w, h, seq, this.frame, (clip) => {
+    composite(this.renderer, w, h, seq, this.frame, (clip) => {
       const item = media.get(clip.media);
       return item?.image ?? this.readers.get(clip.id)?.cur ?? null;
     });
@@ -394,56 +362,35 @@ class Player {
     for (const clip of seq.clips) {
       const track = trackById(seq, clip.track);
       if (!track || track.kind !== 'audio' || track.muted) continue;
-      if (clipEnd(clip) / seq.fps <= this.time0) continue;
-      void this.playClipAudio(audio, clip, seq.fps, token);
+      if (audioRange(seq, clip)[1] / seq.fps <= this.time0) continue;
+      void this.playClipAudio(audio, seq, clip, token);
     }
   }
 
   /** Schedules the audio of one clip a little ahead of the playhead until it ends. */
-  private async playClipAudio(audio: AudioContext, clip: Clip, fps: number, token: number): Promise<void> {
+  private async playClipAudio(audio: AudioContext, seq: Sequence, clip: Clip, token: number): Promise<void> {
     const sink = media.get(clip.media)?.aSink;
     if (!sink) return;
     const alive = () => token === this.audioToken;
-    const ctxAt = (timelineTime: number) => this.clock0 + (timelineTime - this.time0);
+    const at = (timelineTime: number) => this.clock0 + (timelineTime - this.time0);
     const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-    const clipStart = clip.start / fps;
-    const clipStop = clipEnd(clip) / fps;
-    const offset = clip.offset / fps;
-
-    while (alive() && ctxAt(clipStart) - audio.currentTime > 2) await sleep(200);
+    const first = audioRange(seq, clip)[0] / seq.fps;
+    while (alive() && at(first) - audio.currentTime > 2) await sleep(200);
     if (!alive()) return;
-
-    const gain = audio.createGain();
-    gain.gain.value = dbToGain(clip.gain);
-    gain.connect(audio.destination);
-    const from = Math.max(this.time0, clipStart) - clipStart + offset;
-    const until = clipStop - clipStart + offset;
     try {
-      for await (const { buffer, timestamp } of sink.buffers(from, until)) {
-        if (!alive()) break;
-        const bufferStart = clipStart + (timestamp - offset);
-        let when = ctxAt(bufferStart);
-        let skip = 0;
-        const earliest = Math.max(ctxAt(Math.max(clipStart, this.time0)), audio.currentTime);
-        if (when < earliest) {
-          skip = earliest - when;
-          when = earliest;
-        }
-        const stopAt = ctxAt(clipStop);
-        const length = Math.min(buffer.duration - skip, stopAt - when);
-        if (length > 0) {
-          const node = audio.createBufferSource();
-          node.buffer = buffer;
-          node.connect(gain);
-          node.start(when, skip, length);
+      await playClip({
+        ctx: audio, seq, clip, sink, from: this.time0, to: Infinity, at, alive,
+        pace: async (when) => {
+          while (alive() && when - audio.currentTime > AUDIO_LOOKAHEAD) await sleep(100);
+        },
+        onNode: (node) => {
           this.audioNodes.add(node);
           node.onended = () => {
             node.disconnect();
             this.audioNodes.delete(node);
           };
-        }
-        while (alive() && when - audio.currentTime > AUDIO_LOOKAHEAD) await sleep(100);
-      }
+        },
+      });
     } catch {
       /* the input was closed */
     }

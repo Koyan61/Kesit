@@ -2,10 +2,11 @@ import { t } from './i18n';
 import { hint, run } from './keys';
 import { PEAKS_PER_SEC, media } from './media';
 import {
-  Clip, MediaRef, STILL_SECONDS, Sequence, Track, carve, clipById, clipEnd, formatTimecode, mediaFrames, placeMedia,
-  seqEnd, shiftFrom, splitAt, trackById, tracksOf, withLinked,
+  Clip, MediaRef, STILL_SECONDS, Sequence, Track, carve, clipById, clipEnd, envelope, formatTimecode, headSpan, keyFrames,
+  mediaFrames, placeMedia, seqEnd, shiftFrom, splitAt, stepOf, tailSpan, trackById, tracksOf, trimHead, trimRoom,
+  withLinked,
 } from './model';
-import { dbToGain, player } from './player';
+import { player } from './player';
 import { setSetting, settings } from './settings';
 import { Tool, store } from './store';
 import { IconName, button, h, icon } from './ui';
@@ -15,6 +16,9 @@ const TRACK_H = 54;
 const EDGE_PX = 7;
 const SNAP_PX = 9;
 const DRAG_START_PX = 3;
+const FADE_HANDLE_Y = 6;
+const FADE_HANDLE_PX = 7;
+const FADE_MIN_CLIP_PX = 24;
 const MIN_PPF = 0.02;
 const MAX_PPF = 40;
 
@@ -23,7 +27,8 @@ type Drag =
   | { kind: 'marquee'; x0: number; y0: number; x1: number; y1: number; add: boolean }
   | { kind: 'move'; ids: Set<string>; grab: string; x0: number; y0: number; moved: boolean }
   | { kind: 'trim'; ids: Set<string>; grab: string; edge: 'l' | 'r'; ripple: boolean; x0: number }
-  | { kind: 'slip'; ids: Set<string>; x0: number };
+  | { kind: 'slip'; ids: Set<string>; x0: number }
+  | { kind: 'fade'; id: string; side: 'in' | 'out'; x0: number };
 
 interface Ghost {
   frame: number;
@@ -91,7 +96,7 @@ class Timeline {
 
   readColors(): void {
     const style = getComputedStyle(document.documentElement);
-    for (const name of ['bg', 'panel', 'panel-2', 'border', 'text', 'muted', 'accent', 'clip-video', 'clip-audio', 'clip-image', 'danger']) {
+    for (const name of ['bg', 'panel', 'panel-2', 'border', 'text', 'muted', 'accent', 'clip-video', 'clip-audio', 'clip-image', 'clip-title', 'danger']) {
       this.colors[name] = style.getPropertyValue(`--${name}`).trim();
     }
     this.invalidate();
@@ -109,6 +114,7 @@ class Timeline {
       this.timecode,
       h('div', { class: 'group' }, tool('select', 'select'), tool('razor', 'razor'), tool('ripple', 'ripple'), tool('slip', 'slip')),
       h('div', { class: 'group' }, cmd('view.snap', 'snap', settings.snapping ? 'active' : ''), cmd('edit.split', 'split')),
+      h('div', { class: 'group' }, cmd('clip.addTitle', 'title'), cmd('clip.videoTransition', 'transition')),
       h('div', { class: 'spacer' }),
       h('div', { class: 'group' },
         button({ icon: 'plus', label: t('timeline.addVideo'), onClick: () => run('track.addVideo') }),
@@ -206,7 +212,7 @@ class Timeline {
     return Math.floor((y - RULER_H) / TRACK_H);
   }
 
-  private hit(x: number, y: number): { clip: Clip; edge: 'l' | 'r' | null } | null {
+  private hit(x: number, y: number): { clip: Clip; edge: 'l' | 'r' | null; fade?: 'in' | 'out' } | null {
     const track = this.rows()[this.rowAt(y)];
     if (!track || y < RULER_H) return null;
     const frame = this.frameAt(x);
@@ -219,6 +225,12 @@ class Timeline {
     if (!best) return null;
     const x0 = best.start * this.pxPerFrame - this.scrollX;
     const x1 = clipEnd(best) * this.pxPerFrame - this.scrollX;
+    if (track.kind === 'audio' && x1 - x0 >= FADE_MIN_CLIP_PX) {
+      const dy = y - (RULER_H + this.rowAt(y) * TRACK_H + 3 + FADE_HANDLE_Y);
+      const near = (hx: number) => Math.hypot(x - hx, dy) <= FADE_HANDLE_PX;
+      if (near(x1 - best.fadeOut * this.pxPerFrame)) return { clip: best, edge: null, fade: 'out' };
+      if (near(x0 + best.fadeIn * this.pxPerFrame)) return { clip: best, edge: null, fade: 'in' };
+    }
     const edgeZone = Math.min(EDGE_PX, (x1 - x0) / 3);
     const edge = x - x0 < edgeZone ? 'l' : x1 - x < edgeZone ? 'r' : null;
     return { clip: best, edge };
@@ -230,6 +242,7 @@ class Timeline {
     let cursor = 'default';
     if (hit) {
       if (store.tool === 'razor') cursor = 'crosshair';
+      else if (hit.fade) cursor = 'pointer';
       else if (store.tool === 'slip') cursor = 'grab';
       else if (hit.edge) cursor = 'ew-resize';
     }
@@ -292,6 +305,11 @@ class Timeline {
       store.edit((s) => splitAt(s, e.shiftKey ? s.clips.map((c) => c.id) : group, frame));
       return;
     }
+    if (hit.fade) {
+      store.begin();
+      this.drag = { kind: 'fade', id: clip.id, side: hit.fade, x0: x };
+      return;
+    }
     if (store.tool === 'slip') {
       store.select(group);
       store.begin();
@@ -331,6 +349,14 @@ class Timeline {
       store.preview((s) => this.applyMove(s, d, x - d.x0, y - d.y0, false));
     } else if (d.kind === 'trim') {
       store.preview((s) => this.applyTrim(s, d, x - d.x0));
+    } else if (d.kind === 'fade') {
+      store.preview((s) => {
+        const c = clipById(s, d.id);
+        if (!c) return;
+        const df = Math.round((x - d.x0) / this.pxPerFrame);
+        if (d.side === 'in') c.fadeIn = clamp(c.fadeIn + df, 0, c.len - c.fadeOut);
+        else c.fadeOut = clamp(c.fadeOut - df, 0, c.len - c.fadeIn);
+      });
     } else {
       store.preview((s) => this.applySlip(s, d.ids, x - d.x0));
     }
@@ -350,7 +376,7 @@ class Timeline {
         store.cancel();
         if (d.ids.size > 1) store.select(e.altKey ? [d.grab] : withLinked(store.seq, [d.grab]));
       }
-    } else if (d.kind === 'trim' || d.kind === 'slip') {
+    } else if (d.kind === 'trim' || d.kind === 'slip' || d.kind === 'fade') {
       store.commit();
     }
     this.invalidate();
@@ -419,8 +445,9 @@ class Timeline {
     let hi = Infinity;
     for (const c of clips) {
       const others = s.clips.filter((o) => o.track === c.track && !d.ids.has(o.id));
+      const room = trimRoom(c, mediaFrames(mediaRef(c.media), s.fps));
       if (left) {
-        lo = Math.max(lo, -c.offset);
+        lo = Math.max(lo, -room.head);
         hi = Math.min(hi, c.len - 1);
         if (!d.ripple) {
           const prevEnd = Math.max(0, ...others.filter((o) => clipEnd(o) <= c.start).map(clipEnd));
@@ -428,7 +455,7 @@ class Timeline {
         }
       } else {
         lo = Math.max(lo, 1 - c.len);
-        hi = Math.min(hi, mediaFrames(mediaRef(c.media), s.fps) - c.offset - c.len);
+        hi = Math.min(hi, room.tail);
         if (!d.ripple) {
           const nextStart = Math.min(Infinity, ...others.filter((o) => o.start >= clipEnd(c)).map((o) => o.start));
           hi = Math.min(hi, nextStart - clipEnd(c));
@@ -438,13 +465,10 @@ class Timeline {
     df = clamp(df, lo, hi);
     const oldEnd = clipEnd(grab);
     for (const c of clips) {
-      if (left) {
-        c.offset += df;
-        c.len -= df;
-        if (!d.ripple) c.start += df;
-      } else {
-        c.len += df;
-      }
+      if (left) trimHead(c, df, !d.ripple);
+      else c.len += df;
+      c.fadeIn = Math.min(c.fadeIn, c.len);
+      c.fadeOut = Math.min(c.fadeOut, c.len - c.fadeIn);
     }
     if (d.ripple) shiftFrom(s, oldEnd, left ? -df : df, d.ids);
   }
@@ -453,8 +477,13 @@ class Timeline {
     const df = Math.round(dx / this.pxPerFrame);
     for (const c of s.clips) {
       if (!ids.has(c.id)) continue;
-      const max = mediaFrames(mediaRef(c.media), s.fps) - c.len;
-      c.offset = clamp(c.offset - df, 0, Math.max(0, Number.isFinite(max) ? max : c.offset - df));
+      const frames = mediaFrames(mediaRef(c.media), s.fps);
+      if (!Number.isFinite(frames)) continue;
+      const step = stepOf(c);
+      const used = (c.len - 1) * Math.abs(step);
+      const lo = step < 0 ? used : 0;
+      const hi = step < 0 ? frames - 1 : frames - 1 - used;
+      c.offset = clamp(c.offset - df * (step || 1), lo, Math.max(lo, hi));
     }
   }
 
@@ -622,12 +651,15 @@ class Timeline {
   private drawClip(clip: Clip, track: Track, x: number, y: number, w: number, hgt: number): void {
     const { ctx } = this;
     const col = this.colors;
+    const seq = store.seq;
+    const ppf = this.pxPerFrame;
     const item = media.get(clip.media);
-    const kind = track.kind === 'audio' ? 'audio' : item?.ref.kind === 'image' ? 'image' : 'video';
+    const kind = clip.title ? 'title' : track.kind === 'audio' ? 'audio' : item?.ref.kind === 'image' ? 'image' : 'video';
     const selected = store.selection.has(clip.id);
-    const broken = !item || item.status === 'error' || item.status === 'offline';
+    const broken = !clip.title && (!item || item.status === 'error' || item.status === 'offline');
     const x0 = Math.max(x, -4);
     const x1 = Math.min(x + w, this.width + 4);
+    const step = stepOf(clip);
 
     ctx.save();
     ctx.beginPath();
@@ -643,23 +675,24 @@ class Timeline {
       ctx.drawImage(item.thumb, x, y, tw, hgt);
       if (x + tw > x0) textX = Math.max(textX, x + tw + 6);
     }
-    if (kind === 'audio' && item?.peaks) {
+    if (kind === 'audio' && item?.peaks && step !== 0) {
       const peaks = item.peaks;
-      const fps = store.seq.fps;
       const mid = y + hgt / 2;
-      const amp = (hgt / 2 - 2) * Math.min(1.5, dbToGain(clip.gain));
+      const level = envelope(seq, clip);
       ctx.strokeStyle = 'rgba(255,255,255,0.75)';
       ctx.globalAlpha = track.muted ? 0.4 : 1;
       ctx.beginPath();
-      const bucketAt = (px: number) =>
-        Math.floor((((px + this.scrollX) / this.pxPerFrame - clip.start + clip.offset) / fps) * PEAKS_PER_SEC);
+      const frameAt = (px: number) => (px + this.scrollX) / ppf;
+      const bucketAt = (px: number) => Math.floor((((frameAt(px) - clip.start) * step + clip.offset) / seq.fps) * PEAKS_PER_SEC);
       for (let px = Math.floor(x0); px < x1; px++) {
-        const b0 = bucketAt(px);
-        const b1 = Math.max(b0 + 1, bucketAt(px + 1));
+        const p = bucketAt(px);
+        const q = bucketAt(px + 1);
+        const b0 = Math.min(p, q);
+        const b1 = Math.max(b0 + 1, Math.max(p, q));
         let peak = 0;
         const stride = Math.max(1, Math.floor((b1 - b0) / 32));
         for (let b = b0; b < b1; b += stride) if (peaks[b] > peak) peak = peaks[b];
-        const v = Math.max(0.5, peak * amp);
+        const v = Math.max(0.5, peak * (hgt / 2 - 2) * Math.min(1.5, level(frameAt(px))));
         ctx.moveTo(px + 0.5, mid - v);
         ctx.lineTo(px + 0.5, mid + v);
       }
@@ -667,13 +700,71 @@ class Timeline {
     }
     ctx.globalAlpha = 1;
     if (w > 40) {
-      const label = item?.ref.name ?? t('media.missing');
+      let label = clip.title ? clip.title.text.split('\n')[0] : item?.ref.name ?? t('media.missing');
+      if (clip.freeze) label += ` · ${t('inspector.freeze')}`;
+      else if (clip.speed !== 100 || clip.reverse) label += ` · ${clip.reverse ? '-' : ''}${clip.speed}%`;
       ctx.fillStyle = 'rgba(0,0,0,0.45)';
       ctx.fillRect(textX - 4, y + 2, Math.min(ctx.measureText(label).width + 8, x1 - textX + 2), 15);
       ctx.fillStyle = '#fff';
       ctx.fillText(label, textX, y + 10);
     }
+    ctx.fillStyle = '#fff';
+    for (const f of keyFrames(clip)) {
+      if (f < 0 || f >= clip.len) continue;
+      const kx = x + (f + 0.5) * ppf;
+      const ky = y + hgt - 6;
+      ctx.beginPath();
+      ctx.moveTo(kx, ky - 4);
+      ctx.lineTo(kx + 4, ky);
+      ctx.lineTo(kx, ky + 4);
+      ctx.lineTo(kx - 4, ky);
+      ctx.fill();
+    }
     ctx.restore();
+
+    // Transitions: a ramp from where the blend starts to where it ends.
+    const ramp = (a: number, b: number, rising: boolean) => {
+      const xa = a * ppf - this.scrollX;
+      const xb = b * ppf - this.scrollX;
+      ctx.fillStyle = 'rgba(255,255,255,0.32)';
+      ctx.beginPath();
+      ctx.moveTo(xa, y + hgt);
+      ctx.lineTo(xb, y + hgt);
+      ctx.lineTo(rising ? xb : xa, y + hgt - 14);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,0.55)';
+      ctx.beginPath();
+      ctx.moveTo(xa, rising ? y + hgt : y + hgt - 14);
+      ctx.lineTo(xb, rising ? y + hgt - 14 : y + hgt);
+      ctx.stroke();
+    };
+    const head = headSpan(seq, clip);
+    const tail = tailSpan(seq, clip);
+    if (head) ramp(head.a, head.b, true);
+    if (tail && !tail.other) ramp(tail.a, tail.b, false);
+
+    if (kind === 'audio' && w >= FADE_MIN_CLIP_PX) {
+      const xi = x + clip.fadeIn * ppf;
+      const xo = x + w - clip.fadeOut * ppf;
+      ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+      ctx.beginPath();
+      if (clip.fadeIn > 0) {
+        ctx.moveTo(x, y + hgt);
+        ctx.lineTo(xi, y + FADE_HANDLE_Y);
+      }
+      if (clip.fadeOut > 0) {
+        ctx.moveTo(xo, y + FADE_HANDLE_Y);
+        ctx.lineTo(x + w, y + hgt);
+      }
+      ctx.stroke();
+      ctx.fillStyle = '#fff';
+      for (const hx of [xi, xo]) {
+        ctx.beginPath();
+        ctx.arc(hx, y + FADE_HANDLE_Y, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
 
     if (selected) {
       ctx.strokeStyle = col.text;

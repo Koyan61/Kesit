@@ -139,7 +139,7 @@ export function openSettingsDialog(): void {
   };
 
   const renderKeys = () => {
-    const groups = ['file', 'edit', 'tools', 'view', 'playback', 'marks'] as const;
+    const groups = ['file', 'edit', 'clip', 'tools', 'view', 'playback', 'marks'] as const;
     keysBox.replaceChildren(...groups.flatMap((group) => [
       h('h4', null, t(`group.${group}`)),
       ...allCommands().filter((c) => c.group === group).map((command) => {
@@ -217,6 +217,10 @@ export function openProjectSettingsDialog(): void {
               c.start = Math.round(c.start * k);
               c.len = Math.max(1, stop - c.start);
               c.offset = Math.round(c.offset * k);
+              c.fadeIn = Math.round(c.fadeIn * k);
+              c.fadeOut = Math.round(c.fadeOut * k);
+              for (const tr of [c.transIn, c.transOut]) if (tr) tr.len = Math.max(1, Math.round(tr.len * k));
+              for (const keys of Object.values(c.keys)) for (const key of keys) key.f = Math.round(key.f * k);
             }
             if (s.inPoint !== null) s.inPoint = Math.round(s.inPoint * k);
             if (s.outPoint !== null) s.outPoint = Math.round(s.outPoint * k);

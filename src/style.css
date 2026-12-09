@@ -11,6 +11,7 @@
   --clip-video: #3b6fd4;
   --clip-audio: #1f9d78;
   --clip-image: #8e5bd6;
+  --clip-title: #c4852a;
   --hover: rgba(255, 255, 255, 0.07);
   color-scheme: dark;
 }
@@ -28,6 +29,7 @@
   --clip-video: #4a7ee0;
   --clip-audio: #27a884;
   --clip-image: #9a6be0;
+  --clip-title: #d2953a;
   --hover: rgba(0, 0, 0, 0.06);
   color-scheme: light;
 }
@@ -366,6 +368,134 @@ dd {
   align-items: center;
   gap: 10px;
   margin: 8px 0;
+}
+
+.field.with-extra {
+  grid-template-columns: minmax(90px, 1fr) minmax(0, 1.2fr) 22px;
+  gap: 10px 4px;
+}
+
+.section {
+  margin-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.section summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 0 2px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  list-style: none;
+  cursor: pointer;
+}
+
+.section summary::-webkit-details-marker {
+  display: none;
+}
+
+.section summary::after {
+  margin-left: auto;
+  content: '+';
+}
+
+.section[open] summary::after {
+  content: '−';
+}
+
+.section summary:hover {
+  color: var(--text);
+}
+
+.key-btn {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  opacity: 0.55;
+  cursor: pointer;
+}
+
+.key-btn:hover {
+  background: var(--hover);
+  opacity: 1;
+}
+
+.key-btn.some {
+  color: var(--accent);
+  opacity: 1;
+}
+
+.key-btn.on {
+  color: var(--accent);
+  opacity: 1;
+}
+
+.key-btn.on svg {
+  fill: currentColor;
+}
+
+.slider {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 54px;
+  align-items: center;
+  gap: 6px;
+}
+
+.slider input[type='number'] {
+  padding: 0 4px;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+input[type='range'] {
+  height: 18px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--accent);
+}
+
+input[type='checkbox'] {
+  justify-self: start;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
+
+input[type='color'] {
+  width: 100%;
+  padding: 2px;
+}
+
+textarea {
+  width: 100%;
+  margin-top: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}
+
+textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 input,

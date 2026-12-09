@@ -1,17 +1,19 @@
 import { openAboutDialog, openExportDialog, openProjectSettingsDialog, openSettingsDialog } from './dialogs';
 import { t } from './i18n';
 import { Command, register } from './keys';
+import { luts } from './luts';
 import { media } from './media';
 import {
-  Clip, Project, addTrack, carve, clipEnd, editPoints, newProject, placeMedia, removeClips, rippleDelete, rippleRange,
-  splitAt, trackById, uid, withLinked,
+  Clip, Project, TrackKind, addTrack, carve, clipEnd, cloneClip, editPoints, keyFrames, neighbour, newProject,
+  normalizeProject, placeMedia, placeTitle, removeClips, rippleDelete, rippleRange, setReverse, splitAt, trackById, uid,
+  withLinked,
 } from './model';
 import {
-  Picked, autosavePath, baseName, fileExists, isTauri, pickMedia, pickProject, pickSavePath, pickSequenceFrame, readText,
-  removeFile, writeText,
+  Picked, autosavePath, baseName, fileExists, isTauri, pickLut, pickMedia, pickProject, pickSavePath, pickSequenceFrame,
+  readText, removeFile, writeText,
 } from './platform';
 import { player } from './player';
-import { bin } from './panels';
+import { bin, inspector } from './panels';
 import { setSetting, settings } from './settings';
 import { store } from './store';
 import { timeline, toggleSnapping } from './timeline';
@@ -35,7 +37,7 @@ async function confirmDiscard(): Promise<boolean> {
 function parseProject(text: string): Project {
   const data = JSON.parse(text) as Project;
   if (data?.app !== 'kesit' || !data.seq || !Array.isArray(data.media)) throw new Error(t('project.invalid'));
-  return data;
+  return normalizeProject(data);
 }
 
 async function loadProject(text: string, path: string | null, dirty = false): Promise<void> {
@@ -149,7 +151,7 @@ function rippleTrim(side: 'prev' | 'next'): void {
 function copySelection(cut: boolean): void {
   const ids = selected();
   if (!ids.size) return;
-  clipboard = store.seq.clips.filter((c) => ids.has(c.id)).map((c) => ({ ...c }));
+  clipboard = store.seq.clips.filter((c) => ids.has(c.id)).map((c) => cloneClip(c));
   if (cut) store.edit((s) => removeClips(s, ids));
 }
 
@@ -161,10 +163,10 @@ function paste(): void {
   let ids: string[] = [];
   store.edit((s) => {
     const fresh = clipboard
-      .filter((c) => trackById(s, c.track) && media.get(c.media))
+      .filter((c) => trackById(s, c.track) && (c.title || media.get(c.media)))
       .map((c) => {
         if (c.link && !relink.has(c.link)) relink.set(c.link, uid());
-        return { ...c, id: uid(), start: c.start - first + frame, link: c.link ? relink.get(c.link)! : null };
+        return cloneClip(c, { id: uid(), start: c.start - first + frame, link: c.link ? relink.get(c.link)! : null });
       });
     const keep = new Set(fresh.map((c) => c.id));
     for (const c of fresh) carve(s, c.track, c.start, clipEnd(c), keep);
@@ -198,6 +200,79 @@ function addSelectedMedia(): void {
   store.select(ids);
   const placed = store.seq.clips.find((c) => c.id === ids[0]);
   if (placed) player.seek(clipEnd(placed));
+}
+
+function addTitle(): void {
+  let id = '';
+  store.edit((s) => {
+    id = placeTitle(s, player.frame, t('title.default'));
+  });
+  store.select([id]);
+}
+
+/** The selected clips of one kind, or the ones under the playhead when nothing of that kind is selected. */
+function targets(kind: TrackKind): Clip[] {
+  const seq = store.seq;
+  const frame = player.frame;
+  const ofKind = seq.clips.filter((c) => trackById(seq, c.track)?.kind === kind);
+  const picked = ofKind.filter((c) => store.selection.has(c.id));
+  return picked.length ? picked : ofKind.filter((c) => c.start <= frame && frame <= clipEnd(c));
+}
+
+/** Puts the default transition on whichever end of each clip is closer to the playhead. */
+function addTransition(kind: TrackKind): void {
+  const ids = new Set(targets(kind).map((c) => c.id));
+  const frame = player.frame;
+  store.edit((s) => {
+    const transition = () => ({ kind: kind === 'video' ? 'dissolve' as const : 'crossfade' as const, len: Math.round(s.fps) });
+    for (const c of s.clips.filter((x) => ids.has(x.id))) {
+      const next = neighbour(s, c, 1);
+      if (frame - c.start <= clipEnd(c) - frame) c.transIn = transition();
+      else if (next) next.transIn = transition();
+      else c.transOut = transition();
+    }
+  });
+}
+
+function toggleReverse(): void {
+  const ids = selected();
+  store.edit((s) => {
+    for (const c of s.clips) if (ids.has(c.id) && !c.title) setReverse(c, !c.reverse);
+  });
+}
+
+/** Holds the frame under the playhead for the rest of the clip. */
+function freezeFrame(): void {
+  const frame = player.frame;
+  const ids = new Set(withLinked(store.seq, targets('video').map((c) => c.id)));
+  store.edit((s) => {
+    for (const c of s.clips) if (ids.has(c.id) && c.start === frame && !c.title) c.freeze = true;
+    for (const right of splitAt(s, ids, frame)) if (!right.title) right.freeze = true;
+  });
+}
+
+async function loadLut(): Promise<void> {
+  const picked = await pickLut(t('colour.lutType'));
+  if (!picked) return;
+  try {
+    luts.add(picked.key, picked.text);
+  } catch {
+    toast(t('colour.lutInvalid'), 'error');
+    return;
+  }
+  const ids = new Set(targets('video').map((c) => c.id));
+  store.edit((s) => {
+    for (const c of s.clips) if (ids.has(c.id)) c.lut = picked.key;
+  });
+}
+
+function gotoKey(direction: 1 | -1): void {
+  const seq = store.seq;
+  const frame = player.frame;
+  const clips = store.selection.size ? seq.clips.filter((c) => store.selection.has(c.id)) : seq.clips;
+  const frames = clips.flatMap((c) => keyFrames(c).filter((f) => f >= 0 && f < c.len).map((f) => c.start + f)).sort((p, q) => p - q);
+  const next = direction > 0 ? frames.find((f) => f > frame) : frames.reverse().find((f) => f < frame);
+  if (next !== undefined) player.seek(next);
 }
 
 function gotoEdit(direction: 1 | -1): void {
@@ -258,6 +333,16 @@ export function registerCommands(): void {
     c('clip.addToTimeline', 'edit', 'addToTimeline', 'Period', addSelectedMedia),
     c('track.addVideo', 'edit', 'plus', '', () => store.edit((s) => void addTrack(s, 'video'))),
     c('track.addAudio', 'edit', 'plus', '', () => store.edit((s) => void addTrack(s, 'audio'))),
+
+    c('clip.addTitle', 'clip', 'title', 'Ctrl+KeyT', addTitle),
+    c('clip.videoTransition', 'clip', 'transition', 'Ctrl+KeyD', () => addTransition('video')),
+    c('clip.audioTransition', 'clip', 'crossfade', 'Ctrl+Shift+KeyD', () => addTransition('audio')),
+    c('clip.speed', 'clip', 'speed', 'Ctrl+KeyR', () => inspector.focus('speed', 'speed')),
+    c('clip.reverse', 'clip', 'reverse', '', toggleReverse),
+    c('clip.freezeFrame', 'clip', 'freeze', 'Ctrl+Shift+KeyF', freezeFrame),
+    c('clip.loadLut', 'clip', 'lut', '', loadLut),
+    c('key.prev', 'clip', 'keyPrev', 'Alt+ArrowLeft', () => gotoKey(-1)),
+    c('key.next', 'clip', 'keyNext', 'Alt+ArrowRight', () => gotoKey(1)),
 
     c('tool.select', 'tools', 'select', 'KeyV', () => store.setTool('select')),
     c('tool.razor', 'tools', 'razor', 'KeyC', () => store.setTool('razor')),

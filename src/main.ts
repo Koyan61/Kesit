@@ -1,7 +1,10 @@
-import { confirmClose, importPicked, registerCommands, restoreSession, startAutosave } from './actions';
+import { confirmClose, importPicked, openProjectPath, registerCommands, restoreSession, startAutosave } from './actions';
 import { t } from './i18n';
 import { installKeyHandler, loadKeyboardLayout, run } from './keys';
+import { exportVideo } from './exporter';
+import { luts } from './luts';
 import { media } from './media';
+import * as model from './model';
 import { baseName, isTauri, onCloseRequested, onFileDrop, setWindowTheme, setWindowTitle } from './platform';
 import { player } from './player';
 import { bin, inspector, preview, topbar } from './panels';
@@ -78,7 +81,10 @@ async function start(): Promise<void> {
     updateTitle();
   });
   media.onChange(() => bin.update());
-  player.onTime(() => preview.update());
+  player.onTime(() => {
+    preview.update();
+    inspector.onTime();
+  });
   onSettings((key) => {
     if (key === 'theme') applyTheme();
     if (key === 'lang' || key === 'keys') mount();
@@ -106,7 +112,7 @@ async function start(): Promise<void> {
   startAutosave();
   await restoreSession();
 
-  if (import.meta.env.DEV) Object.assign(window, { kesit: { store, player, media, timeline, run } });
+  if (import.meta.env.DEV) Object.assign(window, { kesit: { store, player, media, luts, timeline, run, model, exportVideo, openProjectPath } });
 }
 
 void start();

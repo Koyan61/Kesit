@@ -8,22 +8,81 @@ export interface Track {
   muted: boolean;
 }
 
+export type Ease = 'linear' | 'ease';
+export type KeyProp = 'x' | 'y' | 'scale' | 'rotation' | 'opacity' | 'gain';
+export type TransitionKind = 'dissolve' | 'dip' | 'crossfade';
+export type Align = 'left' | 'center' | 'right';
+
+export interface Key {
+  /** Frames from the start of the clip; may lie outside the clip after a trim or split. */
+  f: number;
+  v: number;
+  /** How the value moves from this key to the next one. */
+  ease: Ease;
+}
+
+export interface Transition {
+  kind: TransitionKind;
+  len: number;
+}
+
+export interface Title {
+  text: string;
+  font: string;
+  /** Sizes are in sequence pixels. */
+  size: number;
+  color: string;
+  align: Align;
+  outline: number;
+  outlineColor: string;
+  shadow: number;
+  shadowColor: string;
+}
+
 /** All times are in frames at the sequence frame rate. */
 export interface Clip {
   id: string;
   track: string;
+  /** Media id; empty for a title. */
   media: string;
   start: number;
   len: number;
-  /** In-point inside the source. */
+  /** Source frame shown on the first frame of the clip. */
   offset: number;
   link: string | null;
   scale: number;
   x: number;
   y: number;
+  /** Degrees, clockwise. */
+  rotation: number;
   opacity: number;
   /** Volume in dB. */
   gain: number;
+  /** Playback rate in percent. */
+  speed: number;
+  reverse: boolean;
+  /** Holds the frame at `offset` for the whole clip. */
+  freeze: boolean;
+  fadeIn: number;
+  fadeOut: number;
+  transIn: Transition | null;
+  transOut: Transition | null;
+  /** Stops. */
+  exposure: number;
+  contrast: number;
+  saturation: number;
+  temperature: number;
+  /** Path of a .cube file, or empty. */
+  lut: string;
+  /** Crop in percent of the source. */
+  cropL: number;
+  cropT: number;
+  cropR: number;
+  cropB: number;
+  /** Blur sigma in sequence pixels at 100% scale. */
+  blur: number;
+  keys: Partial<Record<KeyProp, Key[]>>;
+  title: Title | null;
 }
 
 export interface MediaRef {
@@ -64,6 +123,43 @@ export const STILL_SECONDS = 5;
 
 export const uid = () => Math.random().toString(36).slice(2, 10);
 
+const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+
+export const dbToGain = (db: number) => (db <= -60 ? 0 : Math.pow(10, db / 20));
+
+const CLIP_LOOK = {
+  scale: 100, x: 0, y: 0, rotation: 0, opacity: 100, gain: 0,
+  speed: 100, reverse: false, freeze: false, fadeIn: 0, fadeOut: 0,
+  exposure: 0, contrast: 0, saturation: 100, temperature: 0, lut: '',
+  cropL: 0, cropT: 0, cropR: 0, cropB: 0, blur: 0,
+};
+
+type ClipCore = Pick<Clip, 'track' | 'media' | 'start' | 'len'> & Partial<Clip>;
+
+export function makeClip(core: ClipCore): Clip {
+  return { id: uid(), offset: 0, link: null, ...CLIP_LOOK, transIn: null, transOut: null, keys: {}, title: null, ...core };
+}
+
+export const cloneClip = (c: Clip, patch: Partial<Clip> = {}): Clip => ({ ...structuredClone(c), ...patch });
+
+/** Everything the inspector's reset button puts back. */
+export function resetLook(c: Clip): void {
+  Object.assign(c, CLIP_LOOK, { speed: c.speed, reverse: c.reverse, freeze: c.freeze, keys: {} });
+}
+
+/** Fills in whatever a project saved by an older version lacks. */
+export function normalizeProject(p: Project): Project {
+  p.seq.clips = p.seq.clips.map((c) => makeClip(c));
+  return p;
+}
+
+export function defaultTitle(text: string, seqHeight: number): Title {
+  return {
+    text, font: 'Segoe UI', size: Math.round(seqHeight / 9), color: '#ffffff', align: 'center',
+    outline: 0, outlineColor: '#000000', shadow: 0, shadowColor: '#000000',
+  };
+}
+
 export function newProject(): Project {
   return {
     app: 'kesit',
@@ -103,6 +199,226 @@ export function mediaFrames(m: MediaRef | undefined, fps: number): number {
   return Math.max(1, Math.floor(m.duration * fps + 1e-6));
 }
 
+/** Source frames per timeline frame; negative when reversed, zero when frozen. */
+export const stepOf = (c: Clip) => (c.freeze ? 0 : ((c.reverse ? -1 : 1) * c.speed) / 100);
+
+/** Source frame shown at a timeline frame. It can fall outside the media. */
+export const sourceAt = (c: Clip, frame: number) => c.offset + (frame - c.start) * stepOf(c);
+
+/** How many frames the clip can still grow at its head and tail before the source runs out. */
+export function trimRoom(c: Clip, frames: number): { head: number; tail: number } {
+  const step = stepOf(c);
+  if (step === 0 || !Number.isFinite(frames)) return { head: Infinity, tail: Infinity };
+  const e = 1e-6;
+  if (step > 0) return { head: Math.floor(c.offset / step + e), tail: Math.floor((frames - c.offset) / step + e) - c.len };
+  return { head: Math.floor((frames - 1 - c.offset) / -step + e), tail: Math.floor(c.offset / -step + e) + 1 - c.len };
+}
+
+/** Shortens the clip when it asks for more source than there is. */
+export function fitToSource(c: Clip, frames: number): void {
+  const { tail } = trimRoom(c, frames);
+  if (tail < 0) c.len = Math.max(1, c.len + tail);
+}
+
+export function valueAt(c: Clip, prop: KeyProp, local: number): number {
+  const keys = c.keys[prop];
+  if (!keys?.length) return c[prop];
+  if (local <= keys[0].f) return keys[0].v;
+  const last = keys[keys.length - 1];
+  if (local >= last.f) return last.v;
+  let i = 1;
+  while (keys[i].f < local) i++;
+  const a = keys[i - 1];
+  const b = keys[i];
+  let p = (local - a.f) / (b.f - a.f);
+  if (a.ease === 'ease') p = p * p * (3 - 2 * p);
+  return a.v + (b.v - a.v) * p;
+}
+
+export const keyAt = (c: Clip, prop: KeyProp, local: number) => c.keys[prop]?.find((k) => k.f === local);
+
+export function setKey(c: Clip, prop: KeyProp, local: number, v: number, ease: Ease): void {
+  const keys = (c.keys[prop] ??= []);
+  const old = keys.find((k) => k.f === local);
+  if (old) {
+    old.v = v;
+    return;
+  }
+  keys.push({ f: local, v, ease });
+  keys.sort((p, q) => p.f - q.f);
+}
+
+/** Removes a key; the last one leaves its value behind as the fixed value. */
+export function removeKey(c: Clip, prop: KeyProp, local: number): void {
+  const keys = c.keys[prop];
+  const key = keys?.find((k) => k.f === local);
+  if (!keys || !key) return;
+  if (keys.length === 1) {
+    c[prop] = key.v;
+    delete c.keys[prop];
+  } else {
+    keys.splice(keys.indexOf(key), 1);
+  }
+}
+
+function mapKeys(c: Clip, fn: (f: number) => number): void {
+  for (const keys of Object.values(c.keys)) for (const k of keys) k.f = fn(k.f);
+}
+
+/** Every frame of the clip that carries a key, in order. */
+export function keyFrames(c: Clip): number[] {
+  const out = new Set<number>();
+  for (const keys of Object.values(c.keys)) for (const k of keys) out.add(k.f);
+  return [...out].sort((p, q) => p - q);
+}
+
+/** Drops the first frames of a clip, keeping what is left in place on the timeline. */
+function cutHead(c: Clip, frames: number): void {
+  c.offset += frames * stepOf(c);
+  c.start += frames;
+  c.len -= frames;
+  mapKeys(c, (f) => f - frames);
+  c.transIn = null;
+  c.fadeIn = 0;
+}
+
+function cutTail(c: Clip, len: number): void {
+  c.len = len;
+  c.transOut = null;
+  c.fadeOut = 0;
+}
+
+/** Moves the head of a clip the way a trim does: transitions and fades stay. */
+export function trimHead(c: Clip, frames: number, moveStart: boolean): void {
+  c.offset += frames * stepOf(c);
+  c.len -= frames;
+  if (moveStart) c.start += frames;
+  mapKeys(c, (f) => f - frames);
+}
+
+/** Changes the playback rate while keeping the same stretch of source. */
+export function setSpeed(s: Sequence, c: Clip, speed: number): void {
+  if (!c.freeze) {
+    const room = Math.min(Infinity, ...s.clips.filter((o) => o.track === c.track && o.start >= clipEnd(c)).map((o) => o.start)) - c.start;
+    const len = Math.max(1, Math.min(room, Math.round((c.len * c.speed) / speed)));
+    mapKeys(c, (f) => Math.round((f * len) / c.len));
+    c.fadeIn = Math.min(c.fadeIn, len);
+    c.fadeOut = Math.min(c.fadeOut, len);
+    c.len = len;
+  }
+  c.speed = speed;
+}
+
+/** Plays the same stretch of source the other way round. */
+export function setReverse(c: Clip, reverse: boolean): void {
+  if (c.reverse === reverse) return;
+  if (!c.freeze) c.offset += (c.len - 1) * stepOf(c);
+  c.reverse = reverse;
+}
+
+export interface Span {
+  kind: TransitionKind;
+  /** Frame range [a, b) the transition covers. */
+  a: number;
+  b: number;
+  /** The clip on the other side of the cut; null when the transition fades from or to nothing. */
+  other: Clip | null;
+}
+
+/** The clip that touches this one on the same track, before (-1) or after (1) it. */
+export function neighbour(s: Sequence, c: Clip, side: -1 | 1): Clip | undefined {
+  const at = side < 0 ? c.start : clipEnd(c);
+  return s.clips.find((o) => o.track === c.track && o !== c && (side < 0 ? clipEnd(o) : o.start) === at);
+}
+
+/** The transition at the head of a clip. Between two touching clips it is centred on the cut. */
+export function headSpan(s: Sequence, c: Clip): Span | null {
+  const prev = neighbour(s, c, -1);
+  const tr = c.transIn ?? prev?.transOut ?? null;
+  if (!tr || tr.len < 1) return null;
+  if (!prev) return { kind: tr.kind, a: c.start, b: c.start + Math.min(tr.len, c.len), other: null };
+  const len = Math.max(2, Math.min(tr.len, 2 * Math.min(prev.len, c.len)));
+  const a = c.start - Math.floor(len / 2);
+  return { kind: tr.kind, a, b: a + len, other: prev };
+}
+
+export function tailSpan(s: Sequence, c: Clip): Span | null {
+  const next = neighbour(s, c, 1);
+  if (next) {
+    const span = headSpan(s, next);
+    return span && { ...span, other: next };
+  }
+  const tr = c.transOut;
+  if (!tr || tr.len < 1) return null;
+  return { kind: tr.kind, a: clipEnd(c) - Math.min(tr.len, c.len), b: clipEnd(c), other: null };
+}
+
+export interface Layer {
+  clip: Clip;
+  alpha: number;
+  /** 0 turns the picture black, 1 leaves it alone. */
+  black: number;
+}
+
+export interface TrackFrame {
+  layers: Layer[];
+  /** Set during a cross dissolve: how far the picture is from layers[0] to layers[1]. */
+  mix: number | null;
+}
+
+/** What a video track shows at a frame, with its transitions worked out. */
+export function videoAt(s: Sequence, trackId: string, frame: number): TrackFrame | null {
+  const cur = s.clips.find((c) => c.track === trackId && c.start <= frame && frame < clipEnd(c));
+  if (!cur) return null;
+  const one = (clip: Clip, alpha = 1, black = 1): TrackFrame => ({ layers: [{ clip, alpha, black }], mix: null });
+  const head = headSpan(s, cur);
+  const incoming = !!head && frame < head.b;
+  const tail = incoming ? null : tailSpan(s, cur);
+  const span = incoming ? head : tail && frame >= tail.a ? tail : null;
+  if (!span) return one(cur);
+  const p = (frame - span.a + 0.5) / (span.b - span.a);
+  if (!span.other) {
+    const v = incoming ? p : 1 - p;
+    return span.kind === 'dip' ? one(cur, 1, v) : one(cur, v, 1);
+  }
+  const from = incoming ? span.other : cur;
+  const to = incoming ? cur : span.other;
+  if (span.kind === 'dip') return p < 0.5 ? one(from, 1, 1 - 2 * p) : one(to, 1, 2 * p - 1);
+  return { layers: [{ clip: from, alpha: 1, black: 1 }, { clip: to, alpha: 1, black: 1 }], mix: p };
+}
+
+/** Every video clip that contributes to the picture at a frame. */
+export function visibleClips(s: Sequence, frame: number): Clip[] {
+  const out: Clip[] = [];
+  for (const track of s.tracks) {
+    if (track.kind !== 'video' || track.muted) continue;
+    for (const layer of videoAt(s, track.id, frame)?.layers ?? []) out.push(layer.clip);
+  }
+  return out;
+}
+
+/** Frames in which an audio clip sounds; a crossfade lets it run past its own edges. */
+export function audioRange(s: Sequence, c: Clip): [number, number] {
+  const head = headSpan(s, c);
+  const tail = tailSpan(s, c);
+  return [head?.other ? head.a : c.start, tail?.other ? tail.b : clipEnd(c)];
+}
+
+/** Returns the gain of an audio clip at a timeline frame: volume, fades and crossfades together. */
+export function envelope(s: Sequence, c: Clip): (frame: number) => number {
+  const head = headSpan(s, c);
+  const tail = tailSpan(s, c);
+  return (frame) => {
+    const local = frame - c.start;
+    let g = dbToGain(valueAt(c, 'gain', local));
+    if (head && frame < head.b) g *= Math.sin((clamp01((frame - head.a) / (head.b - head.a)) * Math.PI) / 2);
+    if (tail && frame >= tail.a) g *= Math.cos((clamp01((frame - tail.a) / (tail.b - tail.a)) * Math.PI) / 2);
+    if (c.fadeIn > 0 && local < c.fadeIn) g *= clamp01(local / c.fadeIn);
+    if (c.fadeOut > 0 && local > c.len - c.fadeOut) g *= clamp01((c.len - local) / c.fadeOut);
+    return g;
+  };
+}
+
 export function withLinked(s: Sequence, ids: Iterable<string>): Set<string> {
   const out = new Set(ids);
   const links = new Set<string>();
@@ -121,15 +437,14 @@ export function carve(s: Sequence, trackId: string, a: number, b: number, keep: 
     if (c.start >= a && ce <= b) {
       s.clips.splice(s.clips.indexOf(c), 1);
     } else if (c.start < a && ce > b) {
-      s.clips.push({ ...c, id: uid(), link: null, start: b, len: ce - b, offset: c.offset + (b - c.start) });
-      c.len = a - c.start;
+      const right = cloneClip(c, { id: uid(), link: null });
+      cutHead(right, b - c.start);
+      s.clips.push(right);
+      cutTail(c, a - c.start);
     } else if (c.start < a) {
-      c.len = a - c.start;
+      cutTail(c, a - c.start);
     } else {
-      const d = b - c.start;
-      c.start = b;
-      c.offset += d;
-      c.len -= d;
+      cutHead(c, b - c.start);
     }
   }
 }
@@ -146,8 +461,9 @@ export function splitAt(s: Sequence, ids: Iterable<string>, frame: number): Clip
       link = relink.get(c.link) ?? uid();
       relink.set(c.link, link);
     }
-    const right: Clip = { ...c, id: uid(), link, start: frame, len: clipEnd(c) - frame, offset: c.offset + (frame - c.start) };
-    c.len = frame - c.start;
+    const right = cloneClip(c, { id: uid(), link });
+    cutHead(right, frame - c.start);
+    cutTail(c, frame - c.start);
     s.clips.push(right);
     made.push(right);
   }
@@ -242,10 +558,7 @@ export function placeMedia(s: Sequence, p: Placement): string[] {
       tracks = tracksOf(s, kind);
     }
     const track = tracks[Math.max(0, index)];
-    const clip: Clip = {
-      id: uid(), track: track.id, media: media.id, start: frame, len, offset: 0, link,
-      scale: 100, x: 0, y: 0, opacity: 100, gain: 0,
-    };
+    const clip = makeClip({ track: track.id, media: media.id, start: frame, len, link });
     carve(s, track.id, frame, frame + len, new Set());
     s.clips.push(clip);
     ids.push(clip.id);
@@ -253,6 +566,22 @@ export function placeMedia(s: Sequence, p: Placement): string[] {
   if (media.hasVideo) put('video', p.videoTrack);
   if (media.hasAudio) put('audio', p.audioTrack);
   return ids;
+}
+
+/** Puts a title above everything that plays during its time. Returns the id of the new clip. */
+export function placeTitle(s: Sequence, frame: number, text: string): string {
+  const len = Math.round(STILL_SECONDS * s.fps);
+  let lanes = tracksOf(s, 'video');
+  const busy = (t: Track) => s.clips.some((c) => c.track === t.id && c.start < frame + len && clipEnd(c) > frame);
+  const index = lanes.reduce((top, t, i) => (busy(t) ? i + 1 : top), 0);
+  if (index >= lanes.length) {
+    addTrack(s, 'video');
+    lanes = tracksOf(s, 'video');
+  }
+  s.autoSize = false;
+  const clip = makeClip({ track: lanes[index].id, media: '', start: frame, len, title: defaultTitle(text, s.height) });
+  s.clips.push(clip);
+  return clip.id;
 }
 
 export function formatTimecode(frame: number, fps: number): string {

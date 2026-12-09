@@ -60,6 +60,16 @@ export async function pickProject(filterName: string): Promise<{ path: string | 
   return path ? { path, text: await readText(path) } : null;
 }
 
+/** Lets the user choose a .cube file. The key is its path, or just its name in a browser. */
+export async function pickLut(filterName: string): Promise<{ key: string; text: string } | null> {
+  if (!isTauri) {
+    const [file] = await pickFiles('.cube', false);
+    return file ? { key: file.name, text: await file.text() } : null;
+  }
+  const path = await open({ multiple: false, filters: [{ name: filterName, extensions: ['cube'] }] });
+  return path ? { key: path, text: await readText(path) } : null;
+}
+
 export async function pickSavePath(defaultName: string, filterName: string, ext: string): Promise<string | null> {
   if (!isTauri) return defaultName;
   return await save({ defaultPath: defaultName, filters: [{ name: filterName, extensions: [ext] }] });

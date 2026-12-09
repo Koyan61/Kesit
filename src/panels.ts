@@ -1,13 +1,20 @@
 import { t } from './i18n';
 import { hint, run } from './keys';
+import { luts } from './luts';
 import { MediaItem, media } from './media';
-import { Clip, clipById, formatTimecode, seqEnd, trackById } from './model';
+import {
+  Align, Clip, Ease, KeyProp, Sequence, Transition, TransitionKind, clipById, fitToSource, formatTimecode, keyAt,
+  mediaFrames, removeKey, resetLook, seqEnd, setKey, setReverse, setSpeed, trackById, valueAt,
+} from './model';
 import { baseName } from './platform';
 import { player } from './player';
 import { setSetting, settings } from './settings';
 import { store } from './store';
 import { timeline } from './timeline';
-import { IconName, button, field, h, icon, numberInput, select, showMenu } from './ui';
+import {
+  IconName, NumberOptions, button, checkbox, colorInput, field, h, icon, numberInput, select, showMenu, slider, textArea,
+  textInput,
+} from './ui';
 
 const cmdButton = (id: string, iconName: IconName, cls = '') => {
   const key = hint(id);
@@ -192,61 +199,292 @@ class Preview {
   }
 }
 
+const FONTS = [
+  'Segoe UI', 'Arial', 'Arial Black', 'Bahnschrift', 'Impact', 'Georgia', 'Times New Roman', 'Trebuchet MS', 'Verdana',
+  'Consolas', 'Courier New', 'Comic Sans MS',
+];
+const round2 = (v: number) => Math.round(v * 100) / 100;
+
+type Change = (c: Clip, s: Sequence) => void;
+
 class Inspector {
   private body = h('div');
+  private open = new Set(['title', 'transform', 'audio']);
+  /** Interpolation given to new keys. */
+  private ease: Ease = 'linear';
+  private busy = false;
+  private timer = 0;
 
   build(): HTMLElement {
     this.body = h('div', { class: 'inspector-body' });
-    this.update();
+    this.render();
     return h('aside', { class: 'panel inspector' }, h('div', { class: 'panel-head' }, h('h3', null, t('inspector.title'))), this.body);
   }
 
+  /** Rebuilds the panel. While one of its fields has focus the rebuild waits, so focus can move on first. */
   update(): void {
+    if (this.busy) return;
+    clearTimeout(this.timer);
+    if (this.body.contains(document.activeElement)) this.timer = window.setTimeout(() => this.render(), 0);
+    else this.render();
+  }
+
+  /** The playhead moved: keyed values under it may have changed. */
+  onTime(): void {
+    if (player.playing || this.body.contains(document.activeElement)) return;
+    if (this.selected().some((c) => Object.keys(c.keys).length)) this.render();
+  }
+
+  /** Opens a section and puts the cursor in one of its fields. */
+  focus(section: string, key: string): void {
+    this.open.add(section);
+    this.render();
+    const el = this.body.querySelector<HTMLInputElement>(`[data-k="${key}"]`);
+    el?.focus();
+    el?.select();
+  }
+
+  private selected(): Clip[] {
+    return [...store.selection].map((id) => clipById(store.seq, id)).filter((c): c is Clip => !!c);
+  }
+
+  /** Shows a change while a control is still moving. */
+  private live(fn: (s: Sequence) => void): void {
+    if (!store.previewing) store.begin();
+    this.busy = true;
+    store.preview(fn);
+    this.busy = false;
+  }
+
+  /** Makes the change one undo step. */
+  private commit(fn: (s: Sequence) => void): void {
+    if (!store.previewing) {
+      store.edit(fn);
+      return;
+    }
+    this.busy = true;
+    store.preview(fn);
+    this.busy = false;
+    store.commit();
+  }
+
+  private render(): void {
+    const active = document.activeElement as HTMLElement | null;
+    const focused = active && this.body.contains(active) && /^(number|text|textarea)$/.test((active as HTMLInputElement).type)
+      ? active.dataset.k : undefined;
+    this.body.replaceChildren(...this.parts());
+    if (focused) {
+      const el = this.body.querySelector<HTMLInputElement>(`[data-k="${focused}"]`);
+      el?.focus();
+      if (el?.type === 'number') el.select();
+    }
+  }
+
+  private parts(): Node[] {
     const seq = store.seq;
-    const clips = [...store.selection].map((id) => clipById(seq, id)).filter((c): c is Clip => !!c);
+    const clips = this.selected();
     if (!clips.length) {
-      this.body.replaceChildren(
+      return [
         h('h4', null, t('inspector.sequence')),
         h('dl', null,
           h('dt', null, t('inspector.size')), h('dd', null, `${seq.width}×${seq.height}`),
           h('dt', null, t('inspector.rate')), h('dd', null, `${seq.fps} fps`),
           h('dt', null, t('inspector.duration')), h('dd', null, formatTimecode(seqEnd(seq), seq.fps))),
         button({ icon: 'project', label: t('cmd.app.projectSettings'), onClick: () => run('app.projectSettings') }),
-        h('p', { class: 'hint' }, t('inspector.hint')));
-      return;
+        h('p', { class: 'hint' }, t('inspector.hint')),
+      ];
     }
     const video = clips.filter((c) => trackById(seq, c.track)?.kind === 'video');
     const audio = clips.filter((c) => trackById(seq, c.track)?.kind === 'audio');
+    const titles = video.filter((c) => c.title);
+    const timed = clips.filter((c) => !c.title && media.get(c.media)?.ref.kind !== 'image');
     const first = clips[0];
-    const set = (list: Clip[], key: 'scale' | 'x' | 'y' | 'opacity' | 'gain') => (v: number) => {
+    const localOf = (c: Clip) => Math.min(Math.max(0, player.frame - c.start), c.len - 1);
+
+    const each = (list: Clip[], fn: Change) => {
       const ids = new Set(list.map((c) => c.id));
-      store.edit((s) => s.clips.forEach((c) => ids.has(c.id) && (c[key] = v)));
+      return (s: Sequence) => {
+        for (const c of s.clips) if (ids.has(c.id)) fn(c, s);
+      };
     };
-    const parts: (Node | null)[] = [
-      h('h4', null, clips.length > 2 ? t('inspector.clips', { count: clips.length }) : media.get(first.media)?.ref.name ?? ''),
+    const keyed = <T extends HTMLElement>(el: T, key: string): T => {
+      el.dataset.k = key;
+      el.addEventListener('blur', () => store.previewing && store.commit());
+      return el;
+    };
+    const bound = (list: Clip[], set: (c: Clip, v: number, s: Sequence) => void, o: Omit<NumberOptions, 'onChange'>): NumberOptions => ({
+      ...o,
+      onInput: (v) => this.live(each(list, (c, s) => set(c, v, s))),
+      onChange: (v) => this.commit(each(list, (c, s) => set(c, v, s))),
+    });
+    const text = (list: Clip[], set: (c: Clip, v: string) => void) => ({
+      onInput: (v: string) => this.live(each(list, (c) => set(c, v))),
+      onChange: (v: string) => this.commit(each(list, (c) => set(c, v))),
+    });
+    const num = (key: string, label: string, value: number, list: Clip[], o: Omit<NumberOptions, 'onChange'>,
+      set: (c: Clip, v: number, s: Sequence) => void, extra?: Node) => {
+      const row = field(label, keyed(numberInput(round2(value), bound(list, set, o)), key));
+      if (extra) {
+        row.classList.add('with-extra');
+        row.append(extra);
+      }
+      return row;
+    };
+    const slide = (key: string, label: string, value: number, list: Clip[], o: { min: number; max: number; step?: number },
+      set: (c: Clip, v: number) => void) => {
+      const el = slider(value, bound(list, set, o) as NumberOptions & { min: number; max: number });
+      keyed(el.querySelector<HTMLInputElement>('input[type=number]')!, key);
+      return field(label, el);
+    };
+    /** A value that can carry keys: typing sets a key at the playhead once the value has any. */
+    const anim = (prop: KeyProp, label: string, list: Clip[], o: Omit<NumberOptions, 'onChange'>) => {
+      const c0 = list[0];
+      const on = !!keyAt(c0, prop, localOf(c0));
+      const some = !!c0.keys[prop]?.length;
+      const toggle = h('button', {
+        class: `key-btn ${on ? 'on' : some ? 'some' : ''}`, type: 'button', title: t(on ? 'inspector.removeKey' : 'inspector.addKey'),
+        onClick: (e: MouseEvent) => {
+          e.preventDefault();
+          store.edit(each(list, (c) => {
+            const f = localOf(c);
+            if (on) removeKey(c, prop, f);
+            else setKey(c, prop, f, valueAt(c, prop, f), this.ease);
+          }));
+        },
+      }, icon('key', 13));
+      return num(prop, label, valueAt(c0, prop, localOf(c0)), list, o, (c, v) => {
+        if (c.keys[prop]?.length) setKey(c, prop, localOf(c), v, this.ease);
+        else c[prop] = v;
+      }, toggle);
+    };
+    const section = (id: string, iconName: IconName, title: string, ...children: (Node | null | false)[]) => {
+      const el = h('details', { class: 'section', open: this.open.has(id) },
+        h('summary', null, icon(iconName, 14), h('span', null, title)), ...children);
+      el.addEventListener('toggle', () => (el.open ? this.open.add(id) : this.open.delete(id)));
+      return el;
+    };
+    const transitions = (id: string, list: Clip[], kinds: TransitionKind[]) => {
+      const side = (key: 'transIn' | 'transOut', label: string) => {
+        const cur = list[0][key];
+        const options = [['none', t('transition.none')], ...kinds.map((k) => [k, t(`transition.${k}`)])] as [string, string][];
+        const set = (kind: string, len: number) => this.commit(each(list, (c) => {
+          c[key] = kind === 'none' ? null : ({ kind, len } as Transition);
+        }));
+        return [
+          field(label, select(cur?.kind ?? 'none', options, (v) => set(v, cur?.len ?? Math.round(seq.fps)))),
+          cur && num(`${id}.${key}`, t('transition.length'), cur.len, list, { min: 1, max: 600 }, (c, v) => {
+            if (c[key]) c[key]!.len = Math.round(v);
+          }),
+        ];
+      };
+      return section(id, id === 'vtrans' ? 'transition' : 'crossfade', t(`inspector.${id}`),
+        ...side('transIn', t('transition.start')), ...side('transOut', t('transition.end')));
+    };
+
+    const name = first.title ? first.title.text.split('\n')[0] : media.get(first.media)?.ref.name ?? '';
+    const out: (Node | null | false | undefined)[] = [
+      h('h4', null, clips.length > 2 ? t('inspector.clips', { count: clips.length }) : name),
       h('dl', null,
         h('dt', null, t('inspector.start')), h('dd', null, formatTimecode(first.start, seq.fps)),
         h('dt', null, t('inspector.duration')), h('dd', null, formatTimecode(first.len, seq.fps))),
     ];
+
+    if (titles.length) {
+      const title = titles[0].title!;
+      const fonts = h('datalist', { id: 'title-fonts' }, ...FONTS.map((f) => h('option', { value: f })));
+      const font = keyed(textInput(title.font, text(titles, (c, v) => (c.title!.font = v))), 'title.font');
+      font.setAttribute('list', 'title-fonts');
+      out.push(section('title', 'title', t('inspector.titleSection'),
+        keyed(textArea(title.text, text(titles, (c, v) => (c.title!.text = v))), 'title.text'),
+        field(t('title.font'), font), fonts,
+        num('title.size', t('title.size'), title.size, titles, { min: 4, max: 2000 }, (c, v) => (c.title!.size = v)),
+        field(t('title.color'), colorInput(title.color, text(titles, (c, v) => (c.title!.color = v)))),
+        field(t('title.align'), select<Align>(title.align, [
+          ['left', t('title.left')], ['center', t('title.center')], ['right', t('title.right')],
+        ], (v) => this.commit(each(titles, (c) => (c.title!.align = v))))),
+        num('title.outline', t('title.outline'), title.outline, titles, { min: 0, max: 200 }, (c, v) => (c.title!.outline = v)),
+        field(t('title.outlineColor'), colorInput(title.outlineColor, text(titles, (c, v) => (c.title!.outlineColor = v)))),
+        num('title.shadow', t('title.shadow'), title.shadow, titles, { min: 0, max: 200 }, (c, v) => (c.title!.shadow = v)),
+        field(t('title.shadowColor'), colorInput(title.shadowColor, text(titles, (c, v) => (c.title!.shadowColor = v))))));
+    }
+
     if (video.length) {
-      parts.push(h('h4', null, t('inspector.video')),
-        field(t('inspector.scale'), numberInput(video[0].scale, { min: 1, max: 1000, onChange: set(video, 'scale') })),
-        field(t('inspector.x'), numberInput(video[0].x, { onChange: set(video, 'x') })),
-        field(t('inspector.y'), numberInput(video[0].y, { onChange: set(video, 'y') })),
-        field(t('inspector.opacity'), numberInput(video[0].opacity, { min: 0, max: 100, onChange: set(video, 'opacity') })));
+      const v0 = video[0];
+      out.push(
+        section('transform', 'transform', t('inspector.video'),
+          anim('scale', t('inspector.scale'), video, { min: 1, max: 1000 }),
+          anim('x', t('inspector.x'), video, {}),
+          anim('y', t('inspector.y'), video, {}),
+          anim('rotation', t('inspector.rotation'), video, { min: -3600, max: 3600 }),
+          anim('opacity', t('inspector.opacity'), video, { min: 0, max: 100 })),
+        section('crop', 'crop', t('inspector.crop'),
+          num('cropL', t('crop.left'), v0.cropL, video, { min: 0, max: 100 }, (c, v) => (c.cropL = v)),
+          num('cropT', t('crop.top'), v0.cropT, video, { min: 0, max: 100 }, (c, v) => (c.cropT = v)),
+          num('cropR', t('crop.right'), v0.cropR, video, { min: 0, max: 100 }, (c, v) => (c.cropR = v)),
+          num('cropB', t('crop.bottom'), v0.cropB, video, { min: 0, max: 100 }, (c, v) => (c.cropB = v)),
+          slide('blur', t('inspector.blur'), v0.blur, video, { min: 0, max: 200 }, (c, v) => (c.blur = v))),
+        this.colour(video, slide, section, each),
+        transitions('vtrans', video, ['dissolve', 'dip']));
     }
+
     if (audio.length) {
-      parts.push(h('h4', null, t('inspector.audio')),
-        field(t('inspector.volume'), numberInput(audio[0].gain, { min: -60, max: 12, step: 0.5, onChange: set(audio, 'gain') })));
+      const a0 = audio[0];
+      out.push(
+        section('audio', 'volume', t('inspector.audio'),
+          anim('gain', t('inspector.volume'), audio, { min: -60, max: 12, step: 0.5 }),
+          num('fadeIn', t('inspector.fadeIn'), a0.fadeIn, audio, { min: 0 }, (c, v) => (c.fadeIn = Math.min(Math.round(v), c.len - c.fadeOut))),
+          num('fadeOut', t('inspector.fadeOut'), a0.fadeOut, audio, { min: 0 }, (c, v) => (c.fadeOut = Math.min(Math.round(v), c.len - c.fadeIn)))),
+        transitions('atrans', audio, ['crossfade']));
     }
-    parts.push(button({
-      icon: 'reset', label: t('inspector.reset'),
-      onClick: () => {
-        const ids = new Set(clips.map((c) => c.id));
-        store.edit((s) => s.clips.forEach((c) => ids.has(c.id) && Object.assign(c, { scale: 100, x: 0, y: 0, opacity: 100, gain: 0 })));
-      },
-    }));
-    this.body.replaceChildren(...parts.filter((p): p is Node => !!p));
+
+    if (timed.length) {
+      const frames = (c: Clip, s: Sequence) => mediaFrames(media.get(c.media)?.ref, s.fps);
+      out.push(section('speed', 'speed', t('inspector.speedSection'),
+        num('speed', t('inspector.speed'), timed[0].speed, timed, { min: 10, max: 1000 }, (c, v, s) => {
+          setSpeed(s, c, v);
+          fitToSource(c, frames(c, s));
+        }),
+        field(t('inspector.reverse'), checkbox(timed[0].reverse, (v) => this.commit(each(timed, (c) => setReverse(c, v))))),
+        field(t('inspector.freeze'), checkbox(timed[0].freeze, (v) => this.commit(each(timed, (c, s) => {
+          c.freeze = v;
+          fitToSource(c, frames(c, s));
+        }))))));
+    }
+
+    const c0 = video[0] ?? audio[0];
+    const keyHere = (['x', 'y', 'scale', 'rotation', 'opacity', 'gain'] as KeyProp[]).map((p) => keyAt(c0, p, localOf(c0))).find(Boolean);
+    out.push(
+      section('keys', 'key', t('inspector.keys'),
+        field(t('inspector.interpolation'), select<Ease>(keyHere?.ease ?? this.ease, [
+          ['linear', t('inspector.linear')], ['ease', t('inspector.ease')],
+        ], (v) => {
+          this.ease = v;
+          store.edit(each(clips, (c) => {
+            for (const keys of Object.values(c.keys)) for (const k of keys) if (k.f === localOf(c)) k.ease = v;
+          }));
+        })),
+        h('div', { class: 'row' }, cmdButton('key.prev', 'keyPrev'), cmdButton('key.next', 'keyNext'))),
+      button({ icon: 'reset', label: t('inspector.reset'), onClick: () => store.edit(each(clips, (c) => resetLook(c))) }));
+    return out.filter((p): p is Node => !!p);
+  }
+
+  private colour(
+    video: Clip[],
+    slide: (key: string, label: string, value: number, list: Clip[], o: { min: number; max: number; step?: number }, set: (c: Clip, v: number) => void) => Node,
+    section: (id: string, iconName: IconName, title: string, ...children: (Node | null | false)[]) => Node,
+    each: (list: Clip[], fn: Change) => (s: Sequence) => void,
+  ): Node {
+    const v0 = video[0];
+    const paths = [...new Set(store.seq.clips.map((c) => c.lut).filter(Boolean))];
+    return section('colour', 'palette', t('inspector.colour'),
+      slide('exposure', t('colour.exposure'), v0.exposure, video, { min: -3, max: 3, step: 0.05 }, (c, v) => (c.exposure = v)),
+      slide('contrast', t('colour.contrast'), v0.contrast, video, { min: -100, max: 100 }, (c, v) => (c.contrast = v)),
+      slide('saturation', t('colour.saturation'), v0.saturation, video, { min: 0, max: 200 }, (c, v) => (c.saturation = v)),
+      slide('temperature', t('colour.temperature'), v0.temperature, video, { min: -100, max: 100 }, (c, v) => (c.temperature = v)),
+      field(t('colour.lut'), select(v0.lut, [['', t('colour.noLut')], ...paths.map((p) => [p, baseName(p)] as [string, string])],
+        (v) => store.edit(each(video, (c) => (c.lut = v))))),
+      !!v0.lut && luts.missing(v0.lut) && h('p', { class: 'hint' }, t('colour.lutMissing')),
+      cmdButton('clip.loadLut', 'lut'));
   }
 }
 

@@ -15,7 +15,7 @@
   <a href="LICENSE"><img alt="License: PolyForm Shield 1.0.0" src="https://img.shields.io/badge/license-PolyForm%20Shield-blue"></a>
 </p>
 
-![Kesit in dark mode: media on the left, the preview in the middle, and a timeline with video, image and audio clips](docs/screenshot-dark.png)
+![Kesit in dark mode: media on the left, the preview with a title in the middle, the inspector on the right, and a timeline with title, video, image and audio clips](docs/screenshot-dark.png)
 
 ## Edit video without the weight. For free.
 
@@ -30,7 +30,12 @@ computer.
 | ▶️ **See it as you work** | Smooth real-time preview with sound. Step frame by frame, or shuttle backward and forward with J, K and L. |
 | 📥 **Open what you have** | MP4, MOV, WebM, MP3, WAV, PNG and JPG open directly. ProRes, AVI and numbered image sequences from Blender or Unreal Engine are converted for you (with [FFmpeg](https://ffmpeg.org) installed). |
 | 🚀 **Export fast** | Ready-made settings for YouTube 4K, YouTube 1080p and Steam trailers. Your graphics card does the encoding: a 19-second 1080p test timeline exported in under 5 seconds on a mid-range card. |
-| 🎚️ **Adjust every clip** | Size, position, opacity and volume for each clip, so a logo sits in the corner and the music sits under the voice. |
+| 🎚️ **Adjust every clip** | Size, position, rotation, opacity, crop, blur and volume for each clip, so a logo sits in the corner and the music sits under the voice. |
+| 🔤 **Add titles** | Put text on any video track, with your own font, size, colour, alignment, outline and shadow. |
+| 🔀 **Blend your cuts** | Cross dissolve, dip to black and audio crossfades between clips, each as long as you like. Every sound clip has fade-in and fade-out handles you can drag. |
+| 🎬 **Animate with keyframes** | Position, size, rotation, opacity and volume can change over time, with straight or eased movement. |
+| ⏩ **Change the speed** | Slow motion, fast forward, reverse and freeze frames, for each clip. |
+| 🌈 **Correct the colour** | Exposure, contrast, saturation and temperature for each clip, and `.cube` LUT files for a finished look. |
 | 💾 **Keep your work safe** | Undo and redo for every edit. Your project is saved in the background every 30 seconds and comes back after a crash. |
 | 🎨 **Made to be comfortable** | Light and dark mode, English and Turkish, and the keyboard shortcuts editors already know. Every shortcut can be changed. |
 
@@ -45,15 +50,18 @@ computer.
 
 ## What it does today, and what comes next
 
-Kesit is young. Version 0.1.0 is the core editor: import, timeline, preview and export.
+Kesit is young. Version 0.1.0 was the core editor: import, timeline, preview and export. Version 0.2.0 adds the tools
+a trailer needs: titles, transitions, keyframes, speed and colour.
 
 | ✅ In this version | 🔜 Coming next |
 |---|---|
-| Import, multi-track timeline, cut, trim, ripple and slip | Titles and text |
-| Real-time preview with sound | Transitions and fades |
-| Scale, position, opacity and volume per clip | Keyframe animation |
-| MP4 export (H.264 or H.265) with presets | Speed changes, reverse and freeze frames |
-| Projects, autosave, themes, two languages, custom shortcuts | Colour correction and LUTs |
+| Import, multi-track timeline, cut, trim, ripple and slip | Blend modes and masks |
+| Real-time preview with sound | Green screen (chroma key) |
+| Titles, transitions, audio fades and crossfades | Markers and subtitles |
+| Keyframes, speed, reverse and freeze frames | Sequences inside sequences |
+| Colour correction, LUTs, crop and blur | Audio effects |
+| MP4 export (H.264 or H.265) with presets | |
+| Projects, autosave, themes, two languages, custom shortcuts | |
 
 ## Get started
 
@@ -71,7 +79,9 @@ The program is then at `src-tauri/target/release/kesit.exe`. Run it from anywher
 2. Drag a file from the Media list onto the timeline, or double-click it to add it at the playhead.
 3. Cut with the **Razor** (C), trim by dragging a clip's edge, and move clips by dragging them.
 4. Press **Space** to play.
-5. **Export** (Ctrl+M), pick a preset, and choose where to save the video.
+5. Select a clip to change it in the **Inspector** on the right: size, colour, speed, transitions and more. The
+   diamond next to a value adds a keyframe at the playhead.
+6. **Export** (Ctrl+M), pick a preset, and choose where to save the video.
 
 ## Keyboard shortcuts
 
@@ -85,12 +95,16 @@ The program is then at `src-tauri/target/release/kesit.exe`. Run it from anywher
 | Split at the playhead | Ctrl+K | Zoom in / out / fit | = / - / \ |
 | Trim start / end to the playhead | Q / W | Add selected media to the timeline | . |
 | Delete / delete and close the gap | Del / Shift+Del | Import / export | Ctrl+I / Ctrl+M |
+| Add a title | Ctrl+T | Speed | Ctrl+R |
+| Video / audio transition | Ctrl+D / Ctrl+Shift+D | Freeze frame at the playhead | Ctrl+Shift+F |
+| Previous / next keyframe | Alt+← / Alt+→ | | |
 
 Shortcuts follow the position of the key, not the letter printed on it, so they are in the same place on every keyboard
 layout. Change any of them in **Settings** (Ctrl+,).
 
 **Mouse:** hold Ctrl while trimming to close the gap as you go, hold Alt to move a video clip without its sound,
-Shift+click to select more clips, scroll to move along the timeline, and Ctrl+scroll to zoom.
+Shift+click to select more clips, scroll to move along the timeline, and Ctrl+scroll to zoom. Drag the white dots at
+the top corners of a sound clip to fade it in and out.
 
 ## System requirements
 
@@ -104,7 +118,11 @@ Shift+click to select more clips, scroll to move along the timeline, and Ctrl+sc
 ## Good to know
 
 - Kesit never changes your original files. A project file (`.kesit`) only remembers where they are, so keep them in place.
-- Playing backward is silent, and slower than real time on some files.
+- Shuttling backward with J is silent, and slower than real time on some files. A clip you have reversed plays with its sound.
+- Changing a clip's speed changes the pitch of its sound. A freeze frame is silent.
+- A transition between two clips uses a little footage from beyond the cut on each side. Where a clip has none left,
+  its first or last frame is held instead.
+- LUT files must be 3D `.cube` files. A project remembers where the file is, like it does for media.
 - A single EXR, TGA or TIFF picture cannot be imported yet. Numbered sequences of them can.
 - Image sequences lose their transparency when they are converted. PNG pictures keep theirs.
 

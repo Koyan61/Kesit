@@ -2,10 +2,12 @@ import {
   AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output, StreamTarget, canEncodeAudio, canEncodeVideo,
 } from 'mediabunny';
 import type { VideoSample, VideoSampleSink } from 'mediabunny';
+import { playClip } from './audio';
+import { luts } from './luts';
 import { media } from './media';
-import { Sequence, clipEnd, seqEnd, trackById } from './model';
+import { Sequence, mediaFrames, seqEnd, sourceAt, stepOf, trackById, visibleClips } from './model';
 import { downloadBlob, isTauri, openExportFile } from './platform';
-import { Drawable, composite, dbToGain } from './player';
+import { Drawable, Renderer, composite } from './render';
 
 export type ExportCodec = 'avc' | 'hevc';
 
@@ -50,18 +52,30 @@ const AUDIO_BITRATE = 192_000;
 const AUDIO_CHUNK = 10;
 const EPS = 0.001;
 
-/** Walks forward through the frames of one clip. */
+/** Fetches the frames of one clip: a running decode when it plays forward, single lookups otherwise. */
 class FrameCursor {
   cur: VideoSample | null = null;
   private peek: VideoSample | null = null;
-  private iter: AsyncGenerator<VideoSample, void, unknown>;
+  private iter: AsyncGenerator<VideoSample, void, unknown> | null;
   private done = false;
+  private curTime = -1;
 
-  constructor(sink: VideoSampleSink, startTime: number) {
-    this.iter = sink.samples(Math.max(0, startTime));
+  constructor(private sink: VideoSampleSink, startTime: number, forward: boolean) {
+    this.iter = forward ? sink.samples(Math.max(0, startTime)) : null;
   }
 
   async at(time: number): Promise<VideoSample | null> {
+    if (!this.iter) {
+      if (time !== this.curTime) {
+        const sample = await this.sink.getSample(time);
+        if (sample) {
+          this.cur?.close();
+          this.cur = sample;
+        }
+        this.curTime = time;
+      }
+      return this.cur;
+    }
     for (;;) {
       if (!this.peek && !this.done) {
         const next = await this.iter.next();
@@ -81,7 +95,7 @@ class FrameCursor {
   async close(): Promise<void> {
     this.cur?.close();
     this.peek?.close();
-    await this.iter.return();
+    await this.iter?.return();
   }
 }
 
@@ -92,25 +106,7 @@ async function renderAudio(seq: Sequence, from: number, to: number): Promise<Aud
     const track = trackById(seq, clip.track);
     const sink = media.get(clip.media)?.aSink;
     if (!track || track.kind !== 'audio' || track.muted || !sink) continue;
-    const clipStart = clip.start / seq.fps;
-    const clipStop = clipEnd(clip) / seq.fps;
-    if (clipStop <= from || clipStart >= to) continue;
-    const offset = clip.offset / seq.fps;
-    const gain = ctx.createGain();
-    gain.gain.value = dbToGain(clip.gain);
-    gain.connect(ctx.destination);
-    const a = Math.max(from, clipStart);
-    const b = Math.min(to, clipStop);
-    for await (const { buffer, timestamp } of sink.buffers(a - clipStart + offset, b - clipStart + offset)) {
-      const bufferStart = clipStart + (timestamp - offset);
-      const start = Math.max(bufferStart, a);
-      const stop = Math.min(bufferStart + buffer.duration, b);
-      if (stop <= start) continue;
-      const node = ctx.createBufferSource();
-      node.buffer = buffer;
-      node.connect(gain);
-      node.start(start - from, start - bufferStart, stop - start);
-    }
+    await playClip({ ctx, seq, clip, sink, from, to, at: (time) => time - from, alive: () => true });
   }
   return await ctx.startRendering();
 }
@@ -131,8 +127,9 @@ export async function exportVideo(
   const target = file ? new StreamTarget(file.stream, { chunked: true, chunkSize: 4 * 1024 * 1024 }) : new BufferTarget();
   const output = new Output({ format: new Mp4OutputFormat({ fastStart: file ? false : 'in-memory' }), target });
 
+  await Promise.all(seq.clips.map((c) => luts.load(c.lut)));
   const canvas = new OffscreenCanvas(opts.width, opts.height);
-  const ctx = canvas.getContext('2d', { alpha: false })!;
+  const renderer = new Renderer(canvas, true);
   const videoSource = new CanvasSource(canvas, {
     codec: opts.codec,
     bitrate: opts.bitrate,
@@ -163,34 +160,33 @@ export async function exportVideo(
     for (let frame = opts.from; frame < to; frame++) {
       if (cancelled()) {
         await closeCursors();
+        renderer.dispose();
         await output.cancel();
         await file?.abort();
         return false;
       }
       const drawables = new Map<string, Drawable>();
-      for (const clip of seq.clips) {
-        const track = trackById(seq, clip.track);
-        if (!track || track.kind !== 'video' || track.muted) continue;
-        const active = clip.start <= frame && frame < clipEnd(clip);
-        if (!active) {
-          if (clipEnd(clip) <= frame && cursors.has(clip.id)) {
-            await cursors.get(clip.id)!.close();
-            cursors.delete(clip.id);
-          }
-          continue;
+      const shown = visibleClips(seq, frame);
+      for (const [id, cursor] of cursors) {
+        if (!shown.some((c) => c.id === id)) {
+          await cursor.close();
+          cursors.delete(id);
         }
+      }
+      for (const clip of shown) {
         const item = media.get(clip.media);
         if (item?.image) {
           drawables.set(clip.id, item.image);
         } else if (item?.vSink) {
-          const time = (frame - clip.start + clip.offset) / fps;
+          const last = mediaFrames(item.ref, fps) - 1;
+          const time = Math.min(Math.max(0, sourceAt(clip, frame)), last) / fps;
           let cursor = cursors.get(clip.id);
-          if (!cursor) cursors.set(clip.id, (cursor = new FrameCursor(item.vSink, time)));
+          if (!cursor) cursors.set(clip.id, (cursor = new FrameCursor(item.vSink, time, stepOf(clip) > 0)));
           const sample = await cursor.at(time);
           if (sample) drawables.set(clip.id, sample);
         }
       }
-      composite(ctx, opts.width, opts.height, seq, frame, (clip) => drawables.get(clip.id) ?? null);
+      composite(renderer, opts.width, opts.height, seq, frame, (clip) => drawables.get(clip.id) ?? null);
       await videoSource.add((frame - opts.from) / fps, 1 / fps);
 
       const time = (frame + 1) / fps;
@@ -203,11 +199,13 @@ export async function exportVideo(
     }
     await closeCursors();
     await output.finalize();
+    renderer.dispose();
     if (file) await file.finish();
     else downloadBlob(new Blob([(target as BufferTarget).buffer!], { type: 'video/mp4' }), opts.path);
     return true;
   } catch (e) {
     await closeCursors();
+    renderer.dispose();
     if (output.state === 'started') await output.cancel().catch(() => {});
     await file?.abort().catch(() => {});
     throw e;

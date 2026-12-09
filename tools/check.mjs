@@ -1,0 +1,687 @@
+// Checks the running desktop app: builds small projects in it, grabs preview frames, exports MP4 files and
+// compares the exported frames and sound with the preview and with the values they should have.
+// Start the app with WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9223, then:
+//   node --experimental-websocket tools/check.mjs              every scenario
+//   node --experimental-websocket tools/check.mjs speed fades  only these
+// Needs FFmpeg on the PATH. Test clips are made on the first run, in test-media/check.
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const MEDIA = resolve(dirname(fileURLToPath(import.meta.url)), '../test-media/check').split('\\').join('/');
+const OUT = `${MEDIA}/out`;
+const PORT = process.env.CDP_PORT ?? '9223';
+const W = 1280;
+const H = 720;
+mkdirSync(OUT, { recursive: true });
+
+/** Makes the test clips: a grey ramp that names its own frame, two solid colours, a test pattern and a LUT. */
+function makeMedia() {
+  const encode = ['-c:v', 'libx264', '-g', '12', '-bf', '0', '-pix_fmt', 'yuv420p', '-preset', 'veryfast', '-crf', '14',
+    '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2'];
+  const clips = {
+    // Frame n has luma 40 + n; the sound is a chirp of 300 + 200 t Hz.
+    'ramp.mp4': [`color=gray:s=${W}x${H}:r=30:d=6,geq=lum='40+N':cb=128:cr=128`, "aevalsrc='0.5*sin(2*PI*(300*t+100*t*t))':s=48000:d=6"],
+    'red.mp4': [`color=red:s=${W}x${H}:r=30:d=4`, 'sine=f=1000:r=48000:d=4'],
+    'blue.mp4': [`color=blue:s=${W}x${H}:r=30:d=4`, 'sine=f=300:r=48000:d=4'],
+    'pattern.mp4': [`testsrc2=s=${W}x${H}:r=30:d=4`, 'sine=f=600:r=48000:d=4'],
+  };
+  for (const [name, [video, audio]] of Object.entries(clips)) {
+    if (existsSync(`${MEDIA}/${name}`)) continue;
+    execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', video, '-f', 'lavfi', '-i', audio, ...encode, `${MEDIA}/${name}`], { timeout: 120_000 });
+  }
+  if (!existsSync(`${MEDIA}/turned.mp4`)) {
+    execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-display_rotation', '90', '-i', `${MEDIA}/pattern.mp4`, '-c', 'copy', `${MEDIA}/turned.mp4`], { timeout: 120_000 });
+  }
+  const lut = ['TITLE "swap red and blue"', 'LUT_3D_SIZE 2'];
+  for (const b of [0, 1]) for (const g of [0, 1]) for (const r of [0, 1]) lut.push(`${b}.0 ${g}.0 ${r}.0`);
+  writeFileSync(`${MEDIA}/swap.cube`, `${lut.join('\n')}\n`);
+}
+makeMedia();
+
+const targets = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json();
+const page = targets.find((t) => t.type === 'page');
+const ws = new WebSocket(page.webSocketDebuggerUrl);
+await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+let nextId = 0;
+const pending = new Map();
+ws.onmessage = (e) => { const m = JSON.parse(e.data); pending.get(m.id)?.(m); pending.delete(m.id); };
+const send = (method, params = {}) => new Promise((resolve) => { const id = ++nextId; pending.set(id, resolve); ws.send(JSON.stringify({ id, method, params })); });
+async function ev(code) {
+  const timer = setTimeout(() => { console.error('eval timed out'); process.exit(2); }, 240_000);
+  const { result } = await send('Runtime.evaluate', { expression: `(async () => { ${code} })()`, awaitPromise: true, returnByValue: true, userGesture: true });
+  clearTimeout(timer);
+  if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
+  return result.result.value;
+}
+
+await ev(`
+  const K = window.kesit;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const quality = document.querySelector('.transport select');
+  if (quality.value !== '1') { quality.value = '1'; quality.dispatchEvent(new Event('change')); }
+  window.__t = {
+    ids: {},
+    async reset(files) {
+      K.store.load({ app: 'kesit', format: 1, media: [], seq: { width: ${W}, height: ${H}, fps: 30, autoSize: false,
+        tracks: [{ id: 'v1', kind: 'video', muted: false }, { id: 'v2', kind: 'video', muted: false },
+                 { id: 'a1', kind: 'audio', muted: false }, { id: 'a2', kind: 'audio', muted: false }],
+        clips: [], inPoint: null, outPoint: null } }, null);
+      await K.media.restore();
+      await K.media.importPicked(Object.entries(files).map(([name, path]) => ({ name, path })));
+      for (let i = 0; i < 300; i++) {
+        const l = K.media.list();
+        if (l.length === Object.keys(files).length && l.every((m) => m.status === 'ready' || m.status === 'error')) break;
+        await sleep(100);
+      }
+      this.ids = {};
+      for (const m of K.media.list()) this.ids[m.ref.name] = m.ref.id;
+      return K.media.list().map((m) => [m.ref.name, m.status, m.error ?? '']);
+    },
+    clip(track, name, start, len, extra = {}) {
+      return K.model.makeClip({ track, media: name ? this.ids[name] : '', start, len, ...extra });
+    },
+    put(...clips) { K.store.edit((s) => { s.clips.push(...clips); }); return clips.map((c) => c.id); },
+    async shot(frame) {
+      K.player.pause();
+      K.player.seek(frame);
+      const seq = K.store.seq;
+      for (const c of seq.clips) if (c.lut) await K.luts.load(c.lut);
+      for (let i = 0; i < 120; i++) {
+        K.player.tick();
+        await sleep(40);
+        const vis = K.model.visibleClips(seq, frame).filter((c) => K.media.get(c.media)?.vSink);
+        const ok = vis.every((c) => { const r = K.player.readers.get(c.id); return r && r.cur && !r.seekBusy && r.seekWant === null; });
+        if (ok && i > 1) break;
+      }
+      K.player.tick();
+      const c = K.player.canvas;
+      const o = document.createElement('canvas');
+      o.width = c.width; o.height = c.height;
+      o.getContext('2d').drawImage(c, 0, 0);
+      return o.toDataURL('image/png');
+    },
+    async export(path, width = ${W}, height = ${H}) {
+      const seq = structuredClone(K.store.seq);
+      const t0 = performance.now();
+      const ok = await K.exportVideo(seq, { path, width, height, bitrate: 20e6, codec: 'avc', from: 0, to: K.model.seqEnd(seq) }, () => {}, () => false);
+      return { ok, ms: Math.round(performance.now() - t0), frames: K.model.seqEnd(seq) };
+    },
+  };
+  return 'ready';
+`);
+
+const results = [];
+function check(name, pass, detail = '') {
+  results.push({ name, pass });
+  console.log(`${pass ? 'PASS' : 'FAIL'}  ${name}${detail ? `  [${detail}]` : ''}`);
+}
+
+const ff = (args, opts = {}) => execFileSync('ffmpeg', ['-loglevel', 'error', '-y', ...args], { maxBuffer: 1 << 30, timeout: 120_000, ...opts });
+const rawOf = (file, filters = []) => ff(['-i', file, '-vf', [...filters, `scale=${W}:${H}`].join(','), '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']);
+const exportFrame = (file, n) => rawOf(file, [`select=eq(n\\,${n})`, 'scale=in_color_matrix=bt709:in_range=tv:out_range=pc']);
+
+async function previewFrame(name, frame) {
+  const url = await ev(`return await __t.shot(${frame});`);
+  const file = `${OUT}/${name}-preview-${frame}.png`;
+  writeFileSync(file, Buffer.from(url.split(',')[1], 'base64'));
+  return rawOf(file);
+}
+
+function psnr(a, b) {
+  let sum = 0;
+  for (let i = 0; i < a.length; i += 7) sum += (a[i] - b[i]) ** 2;
+  const mse = sum / Math.ceil(a.length / 7);
+  return mse === 0 ? 99 : 10 * Math.log10(255 ** 2 / mse);
+}
+
+/** Mean colour of a small block around a point given in fractions of the frame. */
+function at(buf, fx, fy, r = 6) {
+  const cx = Math.round(fx * W);
+  const cy = Math.round(fy * H);
+  const sum = [0, 0, 0];
+  let n = 0;
+  for (let y = cy - r; y <= cy + r; y++) for (let x = cx - r; x <= cx + r; x++) {
+    if (x < 0 || y < 0 || x >= W || y >= H) continue;
+    const i = (y * W + x) * 3;
+    sum[0] += buf[i]; sum[1] += buf[i + 1]; sum[2] += buf[i + 2];
+    n++;
+  }
+  return sum.map((v) => Math.round(v / n));
+}
+// What the solid test clips decode to; they are not pure primaries.
+const RED = [253, 23, 0];
+const BLUE = [0, 14, 253];
+const blend = (p) => RED.map((v, i) => Math.round(v * (1 - p) + BLUE[i] * p));
+const near = (a, b, tol) => a.every((v, i) => Math.abs(v - b[i]) <= tol);
+const mean = (buf) => { let s = 0; for (let i = 0; i < buf.length; i += 11) s += buf[i]; return s / Math.ceil(buf.length / 11); };
+/** Rough sharpness: mean absolute difference between neighbouring pixels. */
+const detail = (buf) => { let s = 0; let n = 0; for (let i = 0; i + 3 < buf.length; i += 33) { if ((i / 3) % W === W - 1) continue; s += (buf[i] - buf[i + 3]) ** 2; n++; } return s / n; };
+
+function audioOf(file) {
+  const raw = ff(['-i', file, '-ac', '1', '-ar', '48000', '-f', 'f32le', '-']);
+  return new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4);
+}
+const SR = 48000;
+function rms(a, t0, t1) {
+  let s = 0;
+  const i0 = Math.round(t0 * SR), i1 = Math.min(a.length, Math.round(t1 * SR));
+  for (let i = i0; i < i1; i++) s += a[i] * a[i];
+  return Math.sqrt(s / Math.max(1, i1 - i0));
+}
+/** Amplitude of one frequency in a window. */
+function tone(a, f, t0, t1) {
+  let re = 0, im = 0;
+  const i0 = Math.round(t0 * SR), i1 = Math.min(a.length, Math.round(t1 * SR));
+  for (let i = i0; i < i1; i++) { re += a[i] * Math.cos((2 * Math.PI * f * i) / SR); im += a[i] * Math.sin((2 * Math.PI * f * i) / SR); }
+  return (2 * Math.hypot(re, im)) / Math.max(1, i1 - i0);
+}
+function freq(a, t0, t1) {
+  let n = 0;
+  const i0 = Math.round(t0 * SR), i1 = Math.min(a.length, Math.round(t1 * SR));
+  for (let i = i0 + 1; i < i1; i++) if (a[i - 1] < 0 && a[i] >= 0) n++;
+  return n / ((i1 - i0) / SR);
+}
+const db = (v) => (20 * Math.log10(Math.max(v, 1e-9))).toFixed(1);
+
+const FILES = Object.fromEntries(['ramp.mp4', 'red.mp4', 'blue.mp4', 'pattern.mp4', 'turned.mp4'].map((n) => [n, `${MEDIA}/${n}`]));
+
+async function scenario(name, build, frames) {
+  console.log(`\n== ${name}`);
+  const status = await ev(`return await __t.reset(${JSON.stringify(FILES)});`);
+  if (!status.every((s) => s[1] === 'ready')) throw new Error(`media not ready: ${JSON.stringify(status)}`);
+  await ev(build);
+  const previews = {};
+  for (const f of frames) previews[f] = await previewFrame(name, f);
+  const file = `${OUT}/${name}.mp4`;
+  const info = await ev(`return await __t.export(${JSON.stringify(file)});`);
+  console.log(`   exported ${info.frames} frames in ${info.ms} ms`);
+  const exported = {};
+  for (const f of frames) {
+    exported[f] = exportFrame(file, f);
+    const p = psnr(previews[f], exported[f]);
+    check(`${name}: frame ${f} preview matches export`, p >= 30, `PSNR ${p.toFixed(1)} dB`);
+  }
+  return { previews, exported, file, audio: () => audioOf(file) };
+}
+
+const scenarios = {
+  async titles() {
+    const r = await scenario('titles', `
+      const t = __t;
+      const title = kesit.model.defaultTitle('KESIT 0.2\\nÇığ öşü', 720);
+      Object.assign(title, { color: '#ffd400', align: 'left', outline: 6, outlineColor: '#000000', shadow: 12, shadowColor: '#000000', size: 110, font: 'Arial Black' });
+      t.put(t.clip('v1', 'pattern.mp4', 0, 60), t.clip('v2', '', 0, 60, { title }),
+            t.clip('v2', '', 60, 30, { title: { ...title, text: 'RIGHT', align: 'right', color: '#00ff00', outline: 0, shadow: 0 }, y: 200, rotation: 0 }));
+    `, [10, 70]);
+    // Yellow text starts at the left safe margin, vertically centred.
+    let yellow = 0;
+    const p = r.previews[10];
+    for (let i = 0; i < p.length; i += 3) if (p[i] > 220 && p[i + 1] > 180 && p[i + 2] < 60) yellow++;
+    check('titles: yellow text is drawn', yellow > 4000, `${yellow} yellow pixels`);
+    let left = W, right = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 3; if (p[i] > 220 && p[i + 1] > 180 && p[i + 2] < 60 && y > 250 && y < 470) { left = Math.min(left, x); right = Math.max(right, x); } }
+    check('titles: left aligned at the safe margin', Math.abs(left - W * 0.05) < 30, `left edge x=${left}`);
+    const q = r.previews[70];
+    let gRight = 0, gy = 0, gn = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 3; if (q[i] < 40 && q[i + 1] > 230 && q[i + 2] < 40) { gRight = Math.max(gRight, x); gy += y; gn++; } }
+    check('titles: right aligned and moved down', gn > 500 && Math.abs(gRight - W * 0.95) < 30 && Math.abs(gy / gn - 560) < 30, `right edge x=${gRight}, mean y=${(gy / gn).toFixed(0)}, ${gn} px`);
+    // No footage under the second title after frame 60: background must be black.
+    check('titles: empty track stays black', near(at(q, 0.1, 0.1), [0, 0, 0], 3), at(q, 0.1, 0.1).join(','));
+  },
+
+  async transitions() {
+    const r = await scenario('transitions', `
+      const t = __t;
+      t.put(t.clip('v1', 'red.mp4', 0, 60, { transIn: { kind: 'dip', len: 20 } }),
+            t.clip('v1', 'blue.mp4', 60, 60, { offset: 30, transIn: { kind: 'dissolve', len: 30 } }),
+            t.clip('v1', 'red.mp4', 120, 60, { transIn: { kind: 'dip', len: 30 }, transOut: { kind: 'dissolve', len: 20 } }),
+            t.clip('a1', 'red.mp4', 0, 60),
+            t.clip('a1', 'blue.mp4', 60, 60, { offset: 30, transIn: { kind: 'crossfade', len: 30 } }),
+            t.clip('a1', 'red.mp4', 120, 60));
+    `, [5, 30, 50, 60, 70, 90, 110, 120, 127, 175]);
+    const e = r.exported;
+    const c = (f) => at(e[f], 0.5, 0.5);
+    // The test clips are not pure primaries once decoded, so expectations are built from the plain frames.
+    const red = c(30), blue = c(90);
+    const times = (col, k) => col.map((v) => Math.round(v * k));
+    const mix = (p) => red.map((v, i) => Math.round(v * (1 - p) + blue[i] * p));
+    const want = (name, f, exp, tol = 8) => check(name, near(c(f), exp, tol), `${c(f).join(',')} want ${exp.join(',')}`);
+    check('plain red and blue between the transitions', red[0] > 240 && red[2] < 10 && blue[2] > 240 && blue[0] < 10, `${red} / ${blue}`);
+    want('dip in from black at frame 5', 5, times(red, 5.5 / 20));
+    want('cross dissolve at frame 50', 50, mix(5.5 / 30));
+    want('cross dissolve at frame 60', 60, mix(15.5 / 30));
+    want('cross dissolve at frame 70', 70, mix(25.5 / 30));
+    want('dip to black: blue fading at frame 110', 110, times(blue, 1 - (2 * 5.5) / 30));
+    want('dip to black: black at the cut (frame 120)', 120, times(red, (2 * 15.5) / 30 - 1));
+    want('dip to black: red rising at frame 127', 127, times(red, (2 * 22.5) / 30 - 1));
+    want('dissolve out at the end (frame 175)', 175, times(red, 1 - 15.5 / 20));
+    const a = r.audio();
+    const lvl = (f, t) => tone(a, f, t - 0.05, t + 0.05);
+    const full = lvl(1000, 1.0);
+    check('audio: only the first tone before the crossfade', lvl(300, 1.0) < full * 0.03, `1000Hz ${db(full)} dB, 300Hz ${db(lvl(300, 1.0))} dB`);
+    const m1 = lvl(1000, 2.0), m3 = lvl(300, 2.0);
+    check('audio: both tones at equal power mid-crossfade', Math.abs(m1 / full - Math.SQRT1_2) < 0.1 && Math.abs(m3 / lvl(300, 3.0) - Math.SQRT1_2) < 0.1, `1000Hz ${(m1 / full).toFixed(2)}x, 300Hz ${(m3 / lvl(300, 3.0)).toFixed(2)}x`);
+    check('audio: only the second tone after the crossfade', lvl(1000, 3.0) < lvl(300, 3.0) * 0.03, `1000Hz ${db(lvl(1000, 3.0))} dB, 300Hz ${db(lvl(300, 3.0))} dB`);
+    check('audio: hard cut where there is no crossfade', lvl(300, 3.9) > lvl(300, 3.0) * 0.9 && lvl(1000, 4.1) > full * 0.9, `300Hz@3.9 ${db(lvl(300, 3.9))}, 1000Hz@4.1 ${db(lvl(1000, 4.1))}`);
+  },
+
+  async keyframes() {
+    const r = await scenario('keyframes', `
+      const t = __t;
+      const k = (pairs, ease = 'linear') => pairs.map(([f, v]) => ({ f, v, ease }));
+      t.put(t.clip('v1', 'red.mp4', 0, 90),
+            t.clip('v2', 'blue.mp4', 0, 90, { keys: {
+              scale: k([[0, 50], [60, 25]]), x: k([[0, -320], [60, 320]]), y: k([[0, 0], [60, 180]]),
+              rotation: k([[0, 0], [60, 90]]), opacity: k([[0, 100], [60, 40]], 'ease') } }),
+            t.clip('a1', 'red.mp4', 0, 90, { keys: { gain: k([[0, 0], [60, -20]]) } }));
+    `, [0, 30, 60, 80]);
+    const e = r.exported;
+    // Frame 0: a half-size blue box centred 320 px left of centre.
+    check('frame 0: blue box at its first key', near(at(e[0], 0.25, 0.5), BLUE, 8) && near(at(e[0], 0.75, 0.5), RED, 8), `${at(e[0], 0.25, 0.5)} / ${at(e[0], 0.75, 0.5)}`);
+    // Frame 30: halfway. x = 0, y = 90, scale 37.5, rotation 45, opacity eased to 70.
+    const half = at(e[30], 0.5, (360 + 90) / 720);
+    check('frame 30: halfway position, opacity eased to 70%', near(half, blend(0.7), 8), half.join(','));
+    // A 45 degree turn: the corner of the 480x270 box reaches about 275 px from its centre along the axis,
+    // while a point just outside the unrotated box edge along the diagonal is no longer covered.
+    const tip = at(e[30], (640 + 0) / 1280, (450 - 180) / 720, 3);
+    const off = at(e[30], (640 + 225) / 1280, (450 - 125) / 720, 3);
+    check('frame 30: box is rotated 45 degrees', tip[2] > 120 && off[2] < 30, `diamond tip ${tip} / old corner ${off}`);
+    // Frame 60 and after: x = 320, y = 180, scale 25, rotation 90, opacity 40.
+    const end = at(e[60], (640 + 320) / 1280, (360 + 180) / 720);
+    check('frame 60: last key reached', near(end, blend(0.4), 8), end.join(','));
+    // Rotated 90 degrees the 320x180 box is 180 wide and 320 tall.
+    const tall = at(e[60], 960 / 1280, (540 - 140) / 720, 3);
+    const wide = at(e[60], (960 + 140) / 1280, 540 / 720, 3);
+    check('frame 60: box is rotated 90 degrees', tall[2] > 80 && wide[2] < 20, `above ${tall} / beside ${wide}`);
+    check('frame 80: value holds after the last key', psnr(e[60], e[80]) > 35, `PSNR ${psnr(e[60], e[80]).toFixed(1)}`);
+    const a = r.audio();
+    const g0 = tone(a, 1000, 0.02, 0.08), g1 = tone(a, 1000, 0.98, 1.02), g2 = tone(a, 1000, 2.2, 2.4);
+    check('volume keys: -10 dB halfway, -20 dB at the end', Math.abs(20 * Math.log10(g1 / g0) + 10) < 1 && Math.abs(20 * Math.log10(g2 / g0) + 20) < 1, `${db(g1 / g0)} dB at 1 s, ${db(g2 / g0)} dB at 2.3 s`);
+  },
+
+  async speed() {
+    const r = await scenario('speed', `
+      const t = __t;
+      t.put(t.clip('v1', 'ramp.mp4', 0, 60, { speed: 200, offset: 20 }),
+            t.clip('v1', 'ramp.mp4', 60, 60, { reverse: true, offset: 150 }),
+            t.clip('v1', 'ramp.mp4', 120, 30, { freeze: true, offset: 100 }),
+            t.clip('v1', 'ramp.mp4', 150, 60, { speed: 50, offset: 60 }),
+            t.clip('a1', 'ramp.mp4', 0, 60, { speed: 200, offset: 20 }),
+            t.clip('a1', 'ramp.mp4', 60, 60, { reverse: true, offset: 150 }),
+            t.clip('a1', 'ramp.mp4', 120, 30, { freeze: true, offset: 100 }),
+            t.clip('a1', 'ramp.mp4', 150, 60, { speed: 50, offset: 60 }));
+    `, [0, 25, 59, 60, 90, 119, 125, 149, 150, 190]);
+    // The source frame n has luma 40 + n, which decodes to grey (40 + n - 16) * 255 / 219.
+    const grey = (n) => ((40 + n - 16) * 255) / 219;
+    const want = { 0: 20, 25: 70, 59: 138, 60: 150, 90: 120, 119: 91, 125: 100, 149: 100, 150: 60, 190: 80 };
+    for (const [f, n] of Object.entries(want)) {
+      const got = mean(r.exported[f]);
+      check(`speed: frame ${f} shows source frame ${n}`, Math.abs(got - grey(n)) < 2.5, `grey ${got.toFixed(1)}, want ${grey(n).toFixed(1)}, about source frame ${((got * 219) / 255 - 24).toFixed(1)}`);
+    }
+    const a = r.audio();
+    // Source chirp: 300 + 200 s Hz at source second s.
+    const f = (t0) => freq(a, t0 - 0.02, t0 + 0.02);
+    const srcHz = (frame) => 300 + 200 * (frame / 30);
+    check('audio 200%: pitch doubled and source runs twice as fast', Math.abs(f(1.0) - 2 * srcHz(20 + 60)) < 60, `${f(1.0).toFixed(0)} Hz at 1 s, want ${(2 * srcHz(80)).toFixed(0)}`);
+    check('audio reverse: pitch falls', Math.abs(f(2.5) - srcHz(150 - 15)) < 40 && Math.abs(f(3.5) - srcHz(150 - 45)) < 40, `${f(2.5).toFixed(0)} Hz at 2.5 s (want ${srcHz(135).toFixed(0)}), ${f(3.5).toFixed(0)} Hz at 3.5 s (want ${srcHz(105).toFixed(0)})`);
+    check('audio freeze: silent', rms(a, 4.1, 4.9) < 0.002, `${db(rms(a, 4.1, 4.9))} dB`);
+    check('audio 50%: pitch halved', Math.abs(f(6.0) - 0.5 * srcHz(60 + 15)) < 30, `${f(6.0).toFixed(0)} Hz at 6 s, want ${(0.5 * srcHz(75)).toFixed(0)}`);
+  },
+
+  async fades() {
+    const r = await scenario('fades', `
+      const t = __t;
+      t.put(t.clip('v1', 'red.mp4', 0, 120), t.clip('a1', 'red.mp4', 0, 120, { fadeIn: 30, fadeOut: 60 }));
+    `, [10]);
+    const a = r.audio();
+    const lvl = (t) => tone(a, 1000, t - 0.02, t + 0.02);
+    const full = lvl(1.5);
+    check('fade in: silent at the start, half way at 0.5 s, full at 1 s', lvl(0.03) < full * 0.1 && Math.abs(lvl(0.5) / full - 0.5) < 0.06 && Math.abs(lvl(1.02) / full - 1) < 0.05, `${(lvl(0.03) / full).toFixed(2)}, ${(lvl(0.5) / full).toFixed(2)}, ${(lvl(1.02) / full).toFixed(2)}`);
+    check('fade out: full at 2 s, half at 3 s, silent at the end', Math.abs(lvl(1.98) / full - 1) < 0.05 && Math.abs(lvl(3.0) / full - 0.5) < 0.06 && lvl(3.97) < full * 0.1, `${(lvl(1.98) / full).toFixed(2)}, ${(lvl(3.0) / full).toFixed(2)}, ${(lvl(3.97) / full).toFixed(2)}`);
+  },
+
+  async colour() {
+    const r = await scenario('colour', `
+      const t = __t;
+      const lut = ${JSON.stringify(`${MEDIA}/swap.cube`)};
+      t.put(t.clip('v1', 'pattern.mp4', 0, 20),
+            t.clip('v1', 'pattern.mp4', 20, 20, { saturation: 0 }),
+            t.clip('v1', 'pattern.mp4', 40, 20, { exposure: 1 }),
+            t.clip('v1', 'pattern.mp4', 60, 20, { exposure: -1 }),
+            t.clip('v1', 'pattern.mp4', 80, 20, { contrast: 60 }),
+            t.clip('v1', 'pattern.mp4', 100, 20, { temperature: 80 }),
+            t.clip('v1', 'pattern.mp4', 120, 20, { temperature: -80 }),
+            t.clip('v1', 'red.mp4', 140, 20, { lut }),
+            t.clip('v1', 'pattern.mp4', 160, 20, { lut, saturation: 150, contrast: 20 }),
+            t.clip('v1', 'ramp.mp4', 180, 10, { offset: 60, freeze: true }),
+            t.clip('v1', 'ramp.mp4', 190, 10, { offset: 60, freeze: true, exposure: 1 }),
+            t.clip('v1', 'ramp.mp4', 200, 10, { offset: 60, freeze: true, exposure: -1 }),
+            t.clip('v1', 'ramp.mp4', 210, 10, { offset: 60, freeze: true, contrast: 60 }),
+            t.clip('v1', 'ramp.mp4', 220, 10, { offset: 60, freeze: true, contrast: -50 }));
+    `, [10, 30, 50, 70, 90, 110, 130, 150, 170, 185, 195, 205, 215, 225]);
+    const e = r.exported;
+    const chan = (buf, ch) => { let s = 0; for (let i = ch; i < buf.length; i += 33) s += buf[i]; return s / Math.ceil(buf.length / 33); };
+    let spread = 0;
+    for (let i = 0; i < e[30].length; i += 33) spread += Math.max(e[30][i], e[30][i + 1], e[30][i + 2]) - Math.min(e[30][i], e[30][i + 1], e[30][i + 2]);
+    spread /= Math.ceil(e[30].length / 33);
+    check('saturation 0: picture is grey', spread < 6, `mean channel spread ${spread.toFixed(1)}`);
+    const g = mean(e[185]) / 255;
+    const stops = (n) => 255 * Math.pow(Math.pow(g, 2.2) * 2 ** n, 1 / 2.2);
+    const contrast = (n) => 255 * ((g - 0.5) * (1 + n / 100) + 0.5);
+    const grey = (name, f, exp) => check(name, Math.abs(mean(e[f]) - exp) < 3, `grey ${(g * 255).toFixed(0)} -> ${mean(e[f]).toFixed(1)}, want ${exp.toFixed(1)}`);
+    grey('exposure +1 doubles the light', 195, stops(1));
+    grey('exposure -1 halves the light', 205, stops(-1));
+    grey('contrast +60 pushes away from mid grey', 215, contrast(60));
+    grey('contrast -50 pulls towards mid grey', 225, contrast(-50));
+    check('exposure on a picture: brighter and darker', mean(e[50]) > mean(e[10]) + 5 && mean(e[70]) < mean(e[10]) - 15, `${mean(e[70]).toFixed(0)} < ${mean(e[10]).toFixed(0)} < ${mean(e[50]).toFixed(0)}`);
+    check('temperature: warm adds red, cool adds blue', chan(e[110], 0) - chan(e[110], 2) > chan(e[10], 0) - chan(e[10], 2) + 15 && chan(e[130], 2) - chan(e[130], 0) > chan(e[10], 2) - chan(e[10], 0) + 15, `R-B: neutral ${(chan(e[10], 0) - chan(e[10], 2)).toFixed(0)}, warm ${(chan(e[110], 0) - chan(e[110], 2)).toFixed(0)}, cool ${(chan(e[130], 0) - chan(e[130], 2)).toFixed(0)}`);
+    check('LUT: red and blue are swapped', near(at(e[150], 0.5, 0.5), [RED[2], RED[1], RED[0]], 8), at(e[150], 0.5, 0.5).join(','));
+    check('LUT with other corrections changes the picture', psnr(e[170], e[10]) < 20, `PSNR against the plain picture ${psnr(e[170], e[10]).toFixed(1)} dB`);
+  },
+
+  async cropblur() {
+    const r = await scenario('cropblur', `
+      const t = __t;
+      t.put(t.clip('v1', 'red.mp4', 0, 80),
+            t.clip('v2', 'pattern.mp4', 0, 20, { cropL: 25, cropR: 10, cropT: 20, cropB: 30 }),
+            t.clip('v2', 'pattern.mp4', 20, 20, { blur: 20 }),
+            t.clip('v2', 'pattern.mp4', 40, 20, { blur: 120, scale: 50, cropL: 50 }),
+            t.clip('v2', 'pattern.mp4', 60, 20));
+    `, [10, 30, 50, 70]);
+    const e = r.exported;
+    const isRed = (f, x, y) => near(at(e[f], x, y, 3), RED, 8);
+    check('crop: the four cut-off edges show the track below', isRed(10, 0.24, 0.5) && isRed(10, 0.91, 0.5) && isRed(10, 0.5, 0.19) && isRed(10, 0.5, 0.71), [at(e[10], 0.24, 0.5, 3), at(e[10], 0.91, 0.5, 3), at(e[10], 0.5, 0.19, 3), at(e[10], 0.5, 0.71, 3)].join(' | '));
+    check('crop: the kept area is the unmoved picture', !isRed(10, 0.26, 0.5) && !isRed(10, 0.89, 0.5) && !isRed(10, 0.5, 0.21) && !isRed(10, 0.5, 0.69) && psnr(e[10].subarray((300 * W) * 3, (400 * W) * 3).filter((_, i) => (i / 3 % W) > 400 && (i / 3 % W) < 1000), e[70].subarray((300 * W) * 3, (400 * W) * 3).filter((_, i) => (i / 3 % W) > 400 && (i / 3 % W) < 1000)) > 28);
+    check('blur: fine detail is gone', detail(e[30]) < detail(e[70]) * 0.05, `detail ${detail(e[70]).toFixed(2)} -> ${detail(e[30]).toFixed(2)}`);
+    check('blur: overall brightness is kept', Math.abs(mean(e[30]) - mean(e[70])) < 6, `${mean(e[70]).toFixed(1)} -> ${mean(e[30]).toFixed(1)}`);
+    check('blur with crop and scale: only the right half of a half-size picture', isRed(50, 0.45, 0.5) && isRed(50, 0.78, 0.5) && !isRed(50, 0.6, 0.5) && isRed(50, 0.6, 0.2), [at(e[50], 0.45, 0.5, 3), at(e[50], 0.6, 0.5, 3), at(e[50], 0.78, 0.5, 3)].join(' | '));
+  },
+
+  /** A clip stored with a quarter turn must come out upright, as FFmpeg shows it. */
+  async turned() {
+    console.log('\n== turned');
+    await ev(`return await __t.reset(${JSON.stringify(FILES)});`);
+    await ev(`__t.put(__t.clip('v1', 'turned.mp4', 0, 30));`);
+    const pre = await previewFrame('turned', 10);
+    const want = rawOf(`${MEDIA}/turned.mp4`, ['select=eq(n\\,10)', 'scale=405:720:in_color_matrix=bt709:in_range=tv:out_range=pc', 'pad=1280:720:(ow-iw)/2:0']);
+    const p = psnr(pre, want);
+    check('turned: a rotated video is shown upright', p >= 24, `PSNR ${p.toFixed(1)} dB against FFmpeg's own decode`);
+    const file = `${OUT}/turned.mp4`;
+    await ev(`return await __t.export(${JSON.stringify(file)});`);
+    const q = psnr(pre, exportFrame(file, 10));
+    check('turned: frame 10 preview matches export', q >= 30, `PSNR ${q.toFixed(1)} dB`);
+  },
+
+  /** A project file written by version 0.1.0 has none of the newer clip fields. */
+  async oldproject() {
+    console.log('\n== oldproject');
+    const media = (id, name) => ({ id, name, path: `${MEDIA}/${name}`, kind: 'video', duration: 4, width: W, height: H, fps: 30, hasVideo: true, hasAudio: true });
+    const clip = (id, track, mediaId, start) => ({ id, track, media: mediaId, start, len: 60, offset: 10, link: null, scale: 50, x: 100, y: -50, opacity: 80, gain: -6 });
+    const path = `${OUT}/old.kesit`;
+    writeFileSync(path, JSON.stringify({
+      app: 'kesit', format: 1, media: [media('m1', 'pattern.mp4'), media('m2', 'red.mp4')],
+      seq: { width: W, height: H, fps: 30, autoSize: false,
+        tracks: [{ id: 'v1', kind: 'video', muted: false }, { id: 'v2', kind: 'video', muted: false }, { id: 'a1', kind: 'audio', muted: false }],
+        clips: [clip('c1', 'v1', 'm2', 0), clip('c2', 'v2', 'm1', 0), clip('c3', 'a1', 'm2', 0)], inPoint: null, outPoint: null },
+    }));
+    const state = await ev(`
+      await kesit.openProjectPath(${JSON.stringify(path)});
+      for (let i = 0; i < 200 && !kesit.media.list().every((m) => m.status === 'ready'); i++) await new Promise((r) => setTimeout(r, 100));
+      const c = kesit.store.seq.clips.find((x) => x.id === 'c2');
+      return { clips: kesit.store.seq.clips.length, old: [c.scale, c.x, c.y, c.opacity, c.offset].join(' '),
+        added: [c.rotation, c.speed, c.reverse, c.freeze, c.transIn, c.lut, c.blur, JSON.stringify(c.keys), c.title].join(' ') };
+    `);
+    check('oldproject: old values are kept', state.clips === 3 && state.old === '50 100 -50 80 10', state.old);
+    check('oldproject: new fields get their defaults', state.added === '0 100 false false   0 {} ', state.added);
+    const pre = await previewFrame('oldproject', 20);
+    const file = `${OUT}/oldproject.mp4`;
+    await ev(`return await __t.export(${JSON.stringify(file)});`);
+    const out = exportFrame(file, 20);
+    check('oldproject: frame 20 preview matches export', psnr(pre, out) >= 30, `PSNR ${psnr(pre, out).toFixed(1)} dB`);
+    // Both pictures are half size, 100 px right and 50 px up, at 80%.
+    const inside = at(out, (640 + 100 - 300) / W, (360 - 50) / H, 3);
+    const outside = at(out, 0.05, 0.9, 3);
+    check('oldproject: the picture is laid out as before', near(outside, [0, 0, 0], 4) && inside[0] > 150, `${inside} / ${outside}`);
+    const a = audioOf(file);
+    const level = tone(a, 1000, 0.5, 1.0);
+    check('oldproject: volume of -6 dB is applied', Math.abs(20 * Math.log10(level / 0.125) + 6) < 1, `${db(level)} dB`);
+    // A new project also forgets the file as the one to reopen on the next start.
+    await ev(`kesit.run('file.new'); await new Promise((r) => setTimeout(r, 300)); return 1;`);
+  },
+
+  /** Exports at a different size from the sequence and checks that titles and layout scale with it. */
+  async resize() {
+    console.log('\n== resize');
+    await ev(`return await __t.reset(${JSON.stringify(FILES)});`);
+    await ev(`
+      const t = __t;
+      const title = kesit.model.defaultTitle('SCALE', 720);
+      t.put(t.clip('v1', 'pattern.mp4', 0, 30, { scale: 60, x: 200, rotation: 20, blur: 6 }), t.clip('v2', '', 0, 30, { title: { ...title, color: '#ff00ff', size: 200 } }));
+    `);
+    const pre = await previewFrame('resize', 10);
+    const file = `${OUT}/resize.mp4`;
+    await ev(`return await __t.export(${JSON.stringify(file)}, 1920, 1080);`);
+    const size = execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', file]).toString().trim();
+    check('resize: file is 1920x1080', size === '1920,1080', size);
+    const p = psnr(pre, exportFrame(file, 10));
+    check('resize: 1080p export matches the 720p preview', p >= 28, `PSNR ${p.toFixed(1)} dB`);
+  },
+};
+
+
+const PAGE_PRELUDE = `
+  const K = kesit, S = K.store, M = K.model;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const out = [];
+  const ok = (name, pass, detail = '') => out.push([name, !!pass, String(detail)]);
+  const clip = (id) => S.seq.clips.find((c) => c.id === id);
+  const q = (k) => document.querySelector('.inspector [data-k="' + k + '"]');
+  const fire = (el, type) => el.dispatchEvent(new Event(type, { bubbles: true }));
+  const type = async (el, v, commit = true) => { el.focus(); el.value = String(v); fire(el, 'input'); if (commit) { fire(el, 'change'); el.blur(); await sleep(40); } };
+  const openAll = async () => { document.querySelectorAll('.inspector details').forEach((d) => (d.open = true)); await sleep(40); };
+  const pick = async (ids) => { S.select(ids); await sleep(40); await openAll(); };
+  const canvas = document.querySelector('.timeline-canvas');
+  const point = (frame, row, dy) => { const r = canvas.getBoundingClientRect(); return { clientX: r.left + frame * K.timeline.pxPerFrame - K.timeline.scrollX, clientY: r.top + 26 + row * 54 + 3 + dy }; };
+  const drag = async (from, to) => {
+    canvas.dispatchEvent(new MouseEvent('mousedown', { ...from, button: 0, bubbles: true }));
+    for (let i = 1; i <= 4; i++) window.dispatchEvent(new MouseEvent('mousemove', { clientX: from.clientX + ((to.clientX - from.clientX) * i) / 4, clientY: from.clientY + ((to.clientY - from.clientY) * i) / 4, bubbles: true }));
+    window.dispatchEvent(new MouseEvent('mouseup', { ...to, bubbles: true }));
+    await sleep(40);
+  };
+`;
+
+async function pageChecks(name, body) {
+  console.log(`\n== ${name}`);
+  await ev(`return await __t.reset(${JSON.stringify(FILES)});`);
+  const list = await ev(`${PAGE_PRELUDE}\n${body}\nreturn out;`);
+  for (const [n, pass, d] of list) check(`${name}: ${n}`, pass, d);
+}
+
+scenarios.ui = () => pageChecks('ui', `
+  K.timeline.pxPerFrame = 4; K.timeline.scrollX = 0;
+  K.player.seek(0);
+  K.run('clip.addTitle');
+  await sleep(60);
+  const title = S.seq.clips[0];
+  ok('Title command adds a selected 5 s title on V1', title?.title && S.selection.has(title.id) && title.track === 'v1' && title.len === 150, JSON.stringify(title?.title));
+  await openAll();
+  const steps = S.undoStack.length;
+  const ta = q('title.text');
+  await type(ta, 'HELLO', false);
+  ok('typing a title previews it and keeps the cursor in the box', clip(title.id).title.text === 'HELLO' && S.previewing && document.activeElement === ta);
+  fire(ta, 'change'); ta.blur(); await sleep(40);
+  ok('the typed text is one undo step', S.undoStack.length === steps + 1 && !S.previewing, S.undoStack.length - steps);
+  await type(q('title.size'), 200); await type(q('title.outline'), 8);
+  const colour = document.querySelector('.inspector input[type=color]');
+  colour.value = '#ff0000'; fire(colour, 'input'); fire(colour, 'change'); await sleep(40);
+  const align = [...document.querySelectorAll('.inspector select')].find((s) => [...s.options].some((o) => o.value === 'right'));
+  align.value = 'right'; fire(align, 'change'); await sleep(40);
+  const tt = clip(title.id).title;
+  ok('title size, outline, colour and alignment fields write to the clip', tt.size === 200 && tt.outline === 8 && tt.color === '#ff0000' && tt.align === 'right', JSON.stringify(tt));
+
+  K.player.seek(0);
+  K.run('clip.addTitle'); await sleep(40);
+  ok('a second title goes above the first', S.seq.clips[1].track === 'v2');
+  K.run('edit.undo'); await sleep(40);
+
+  const [vid, aud] = __t.put(__t.clip('v2', 'pattern.mp4', 0, 120, { link: 'L' }), __t.clip('a1', 'pattern.mp4', 0, 120, { link: 'L' }));
+  await pick([vid]);
+  await type(q('scale'), 150, false);
+  ok('a number previews while typing', clip(vid).scale === 150 && S.previewing);
+  fire(q('scale'), 'change'); await sleep(40);
+  K.run('edit.undo'); await sleep(40);
+  ok('undo puts the number back', clip(vid).scale === 100);
+
+  K.player.seek(10); await sleep(60);
+  const easeOf = () => [...document.querySelectorAll('.inspector select')].find((s) => [...s.options].some((o) => o.value === 'ease'));
+  easeOf().value = 'linear'; fire(easeOf(), 'change'); await sleep(40);
+  document.querySelector('.inspector .key-btn').click(); await sleep(40);
+  ok('the diamond adds a key at the playhead', JSON.stringify(clip(vid).keys.scale) === '[{"f":10,"v":100,"ease":"linear"}]', JSON.stringify(clip(vid).keys));
+  ok('the diamond shows as set', document.querySelector('.inspector .key-btn').classList.contains('on'));
+  K.player.seek(40); await sleep(60);
+  await type(q('scale'), 200);
+  ok('typing a value elsewhere adds a second key', clip(vid).keys.scale.length === 2 && clip(vid).keys.scale[1].f === 40 && clip(vid).keys.scale[1].v === 200, JSON.stringify(clip(vid).keys.scale));
+  K.player.seek(25); await sleep(60);
+  ok('the field shows the value under the playhead', q('scale').value === '150', q('scale').value);
+  K.run('key.next'); const next = K.player.frame; K.run('key.prev'); K.run('key.prev');
+  ok('next and previous keyframe move the playhead', next === 40 && K.player.frame === 10, next + ' ' + K.player.frame);
+  await sleep(60);
+  easeOf().value = 'ease'; fire(easeOf(), 'change'); await sleep(40);
+  ok('interpolation select eases the key under the playhead', clip(vid).keys.scale[0].ease === 'ease' && Math.abs(M.valueAt(clip(vid), 'scale', 17.5) - 115.625) < 1e-6, M.valueAt(clip(vid), 'scale', 17.5));
+  document.querySelector('.inspector .key-btn').click(); await sleep(40);
+  ok('the diamond removes the key again', clip(vid).keys.scale.length === 1);
+
+  const range = q('exposure').parentElement.querySelector('input[type=range]');
+  range.value = '1.5'; fire(range, 'input');
+  ok('a slider previews while it moves', clip(vid).exposure === 1.5 && S.previewing && q('exposure').value === '1.5');
+  fire(range, 'change'); await sleep(40);
+  ok('a slider commits on release', clip(vid).exposure === 1.5 && !S.previewing);
+  await type(q('cropL'), 10); await type(q('rotation'), 30);
+  ok('crop and rotation fields write to the clip', clip(vid).cropL === 10 && clip(vid).rotation === 30);
+
+  const trans = [...document.querySelectorAll('.inspector select')].find((s) => [...s.options].some((o) => o.value === 'dip'));
+  trans.value = 'dip'; fire(trans, 'change'); await sleep(40);
+  ok('transition select sets a dip to black of one second', JSON.stringify(clip(vid).transIn) === '{"kind":"dip","len":30}', JSON.stringify(clip(vid).transIn));
+  await type(q('vtrans.transIn'), 12);
+  ok('transition length is adjustable', clip(vid).transIn.len === 12);
+  K.player.seek(119); K.run('clip.videoTransition'); await sleep(40);
+  ok('Ctrl+D near the end of a lone clip adds a dissolve out', JSON.stringify(clip(vid).transOut) === '{"kind":"dissolve","len":30}', JSON.stringify(clip(vid).transOut));
+
+  await pick([vid, aud]);
+  await type(q('speed'), 200);
+  ok('200% speed halves both linked clips and rescales their keys', clip(vid).len === 60 && clip(aud).len === 60 && clip(vid).speed === 200 && clip(vid).keys.scale[0].f === 20, clip(vid).len + ' ' + JSON.stringify(clip(vid).keys.scale));
+  const boxes = () => document.querySelectorAll('.inspector input[type=checkbox]');
+  boxes()[0].click(); await sleep(40);
+  ok('reverse keeps the same stretch of source', clip(vid).reverse && clip(vid).offset === 118 && clip(aud).reverse, clip(vid).offset);
+  boxes()[0].click(); await sleep(40);
+  ok('reverse off restores the offset', !clip(vid).reverse && clip(vid).offset === 0);
+  K.run('clip.speed'); await sleep(40);
+  ok('Ctrl+R puts the cursor in the speed field', document.activeElement === q('speed'));
+  document.activeElement.blur();
+
+  // Timeline: trim the head of the 200% clip by 10 frames. V2 is row 0.
+  await drag(point(0, 0, 25), point(10, 0, 25));
+  ok('trimming a 200% clip by 10 frames moves 20 source frames', clip(vid).start === 10 && clip(vid).len === 50 && clip(vid).offset === 20 && clip(vid).keys.scale[0].f === 10, [clip(vid).start, clip(vid).len, clip(vid).offset, clip(vid).keys.scale[0].f].join(' '));
+  // The tail cannot grow past the end of the source: 120 source frames at 200%.
+  await drag(point(60, 0, 25), point(200, 0, 25));
+  ok('the tail stops where the source ends', clip(vid).start + clip(vid).len === 60, clip(vid).start + clip(vid).len);
+
+  // Fade handles on the audio clip (A1 is row 2). The clip now runs 10..60.
+  S.select([]);
+  await drag(point(clip(aud).start, 2, 6), point(clip(aud).start + 15, 2, 6));
+  ok('dragging the left handle sets the fade in', clip(aud).fadeIn === 15, clip(aud).fadeIn);
+  await drag(point(60, 2, 6), point(40, 2, 6));
+  ok('dragging the right handle sets the fade out', clip(aud).fadeOut === 20, clip(aud).fadeOut);
+  await drag(point(60 - 20, 2, 6), point(0, 2, 6));
+  ok('the two fades cannot overlap', clip(aud).fadeOut === clip(aud).len - clip(aud).fadeIn, clip(aud).fadeOut + ' of ' + clip(aud).len);
+  await pick([aud]);
+  ok('the audio section shows the fades', q('fadeIn').value === '15' && q('fadeOut').value === String(clip(aud).fadeOut));
+  K.player.seek(clip(aud).start + 2); K.run('clip.audioTransition'); await sleep(40);
+  ok('Ctrl+Shift+D adds a crossfade', clip(aud).transIn?.kind === 'crossfade');
+
+  // Split a keyed clip: the value must carry across the cut.
+  const [k] = __t.put(__t.clip('v1', 'red.mp4', 200, 60, { keys: { x: [{ f: 0, v: 0, ease: 'linear' }, { f: 60, v: 600, ease: 'linear' }] }, transIn: { kind: 'dip', len: 10 }, transOut: { kind: 'dip', len: 10 } }));
+  S.select([k]); K.player.seek(230); K.run('edit.split'); await sleep(40);
+  const right = S.seq.clips.find((c) => c.start === 230);
+  ok('split keeps the animation continuous', right && M.valueAt(right, 'x', 0) === 300 && M.valueAt(clip(k), 'x', 29) === 290 && M.valueAt(right, 'x', 29) === 590, right && [M.valueAt(clip(k), 'x', 29), M.valueAt(right, 'x', 0)].join(' '));
+  ok('split leaves each transition on its own side', clip(k).transIn && !clip(k).transOut && !right.transIn && right.transOut);
+  ok('the cut between the halves has no transition', M.headSpan(S.seq, right) === null);
+
+  // Freeze frame at the playhead.
+  const [fz] = __t.put(__t.clip('v1', 'ramp.mp4', 300, 90));
+  S.select([fz]); K.player.seek(330); K.run('clip.freezeFrame'); await sleep(40);
+  const held = S.seq.clips.find((c) => c.start === 330);
+  ok('freeze frame holds the playhead frame from there on', held?.freeze && held.offset === 30 && held.len === 60 && !clip(fz).freeze && clip(fz).len === 30, held && [held.freeze, held.offset, held.len].join(' '));
+
+  await pick([vid]);
+  [...document.querySelectorAll('.inspector .btn')].pop().click(); await sleep(40);
+  ok('reset clears look and keys but keeps speed and transitions', clip(vid).exposure === 0 && clip(vid).cropL === 0 && !clip(vid).keys.scale && clip(vid).speed === 200 && clip(vid).transIn, JSON.stringify(clip(vid).keys));
+
+  S.select([title.id]); K.run('edit.copy'); K.player.seek(M.seqEnd(S.seq)); K.run('edit.paste'); await sleep(40);
+  const pasted = S.seq.clips.find((c) => c.title && c.id !== title.id);
+  ok('a title can be copied and pasted', pasted?.title?.text === 'HELLO' && pasted.title !== clip(title.id).title && S.selection.has(pasted.id), pasted && pasted.title.text);
+
+  const bare = [...document.querySelectorAll('button.btn, .menu-item')].filter((b) => !b.querySelector('svg') || !b.textContent.trim());
+  ok('every button has an icon and a label', bare.length === 0, bare.map((b) => b.outerHTML.slice(0, 80)).join(' | '));
+  const cmds = ['clip.addTitle', 'clip.videoTransition', 'clip.audioTransition', 'clip.speed', 'clip.reverse', 'clip.freezeFrame', 'clip.loadLut', 'key.prev', 'key.next'];
+  K.run('app.settings'); await sleep(100);
+  const rows = [...document.querySelectorAll('dialog .key-row .key-name')].map((r) => r.textContent);
+  ok('the new commands are listed for rebinding', ['Title', 'Video transition', 'Audio transition', 'Speed…', 'Reverse', 'Freeze frame', 'Load LUT…', 'Previous keyframe', 'Next keyframe'].every((n) => rows.includes(n)), rows.length + ' rows');
+  document.querySelector('dialog').close();
+`);
+
+scenarios.playback = () => pageChecks('playback', `
+  window.__errs = [];
+  addEventListener('error', (e) => __errs.push(e.message));
+  addEventListener('unhandledrejection', (e) => __errs.push(String(e.reason)));
+  __t.put(__t.clip('v1', 'ramp.mp4', 0, 80, { speed: 200 }),
+          __t.clip('v1', 'pattern.mp4', 80, 60, { transIn: { kind: 'dissolve', len: 20 }, blur: 4, exposure: 0.5 }),
+          __t.clip('v1', 'ramp.mp4', 140, 60, { reverse: true, offset: 170 }),
+          __t.clip('a1', 'ramp.mp4', 0, 80, { speed: 200 }),
+          __t.clip('a1', 'pattern.mp4', 80, 60, { transIn: { kind: 'crossfade', len: 20 }, fadeOut: 20 }),
+          __t.clip('a1', 'ramp.mp4', 140, 60, { reverse: true, offset: 170 }));
+  const grey = () => {
+    K.player.tick();
+    const c = K.player.canvas, o = document.createElement('canvas');
+    o.width = 32; o.height = 18;
+    const g = o.getContext('2d'); g.drawImage(c, 0, 0, 32, 18);
+    const d = g.getImageData(0, 0, 32, 18).data;
+    let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i];
+    return s / (d.length / 4);
+  };
+  const sourceOf = (g) => (g * 219) / 255 - 24;
+  K.player.seek(0); await sleep(300);
+  K.player.play(1);
+  await sleep(1000);
+  const f1 = K.player.frame, s1 = sourceOf(grey());
+  const streaming = [...K.player.readers.values()].some((r) => r.streaming);
+  const nodes = K.player.audioNodes.size, state = K.player.audio?.state;
+  await sleep(1000);
+  const f2 = K.player.frame, s2 = sourceOf(grey());
+  ok('plays in real time', Math.abs(f1 - 30) <= 6 && Math.abs(f2 - f1 - 30) <= 4, f1 + ' then ' + f2);
+  ok('200% clip shows the right source frame while playing', Math.abs(s1 - 2 * f1) <= 8 && Math.abs(s2 - 2 * f2) <= 8, 'frame ' + f1 + ' -> source ' + s1.toFixed(1) + '; frame ' + f2 + ' -> source ' + s2.toFixed(1));
+  ok('forward speed clips use the running decoder', streaming);
+  ok('audio is scheduled on a running context', nodes > 0 && state === 'running', nodes + ' nodes, ' + state);
+  await sleep(3200);
+  const f3 = K.player.frame, s3 = sourceOf(grey());
+  ok('reversed clip shows the right source frame while playing', f3 > 150 && f3 < 200 && Math.abs(s3 - (170 - (f3 - 140))) <= 8, 'frame ' + f3 + ' -> source ' + s3.toFixed(1) + ', want ' + (170 - (f3 - 140)));
+  for (let i = 0; i < 40 && K.player.playing; i++) await sleep(100);
+  ok('playback stops at the end', !K.player.playing && K.player.frame === 200, K.player.frame);
+  ok('no errors while playing', __errs.length === 0, __errs.join(' | '));
+`);
+
+const wanted = process.argv.slice(2);
+for (const [name, run] of Object.entries(scenarios)) {
+  if (wanted.length && !wanted.includes(name)) continue;
+  try {
+    await run();
+  } catch (e) {
+    check(`${name}: ran to the end`, false, e.message);
+  }
+}
+const failed = results.filter((r) => !r.pass);
+console.log(`\n${results.length - failed.length} passed, ${failed.length} failed`);
+ws.close();
+process.exitCode = failed.length ? 1 : 0;

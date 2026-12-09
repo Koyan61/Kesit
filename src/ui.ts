@@ -1,9 +1,10 @@
 import {
-  ArrowLeftRight, Check, ChevronsLeftRightEllipsis, Clapperboard, ClipboardPaste, Copy, Download, Eye, EyeOff, FilePlus2,
-  Film, FoldHorizontal, FolderOpen, FolderSearch, Image, Images, Import, Info, Keyboard, Languages, Link2, Magnet,
-  Maximize2, Menu, MousePointer2, Music, Palette, Pause, Play, Plus, Redo2, RotateCcw, Save, SaveAll, Scissors, Settings,
-  SkipBack, SkipForward, SlidersHorizontal, SquareSplitHorizontal, StepBack, StepForward, Trash2, TriangleAlert, Undo2,
-  Unlink2, Volume2, VolumeX, X, ZoomIn, ZoomOut, createElement,
+  ArrowLeftRight, AudioLines, Blend, Check, ChevronLeft, ChevronRight, ChevronsLeftRightEllipsis, Clapperboard,
+  ClipboardPaste, Copy, Crop, Diamond, Download, Eye, EyeOff, FilePlus2, FileUp, Film, FoldHorizontal, FolderOpen,
+  FolderSearch, Gauge, Image, Images, Import, Info, Keyboard, Languages, Link2, Magnet, Maximize2, Menu, MousePointer2,
+  Move, Music, Palette, Pause, Play, Plus, Redo2, Rewind, RotateCcw, Save, SaveAll, Scissors, Settings, SkipBack,
+  SkipForward, SlidersHorizontal, Snowflake, SquareSplitHorizontal, StepBack, StepForward, Trash2, TriangleAlert, Type,
+  Undo2, Unlink2, Volume2, VolumeX, X, ZoomIn, ZoomOut, createElement,
 } from 'lucide';
 
 const ICONS = {
@@ -15,7 +16,9 @@ const ICONS = {
   trash: Trash2, info: Info, language: Languages, keyboard: Keyboard, palette: Palette, reset: RotateCcw, close: X,
   check: Check, link: Link2, unlink: Unlink2, split: SquareSplitHorizontal, copy: Copy, paste: ClipboardPaste,
   reveal: FolderSearch, warning: TriangleAlert, project: Clapperboard, sliders: SlidersHorizontal,
-  addToTimeline: ChevronsLeftRightEllipsis,
+  addToTimeline: ChevronsLeftRightEllipsis, title: Type, transition: Blend, crossfade: AudioLines, key: Diamond,
+  keyPrev: ChevronLeft, keyNext: ChevronRight, freeze: Snowflake, reverse: Rewind, speed: Gauge, crop: Crop,
+  transform: Move, lut: FileUp,
 };
 
 export type IconName = keyof typeof ICONS;
@@ -153,17 +156,78 @@ export function field(label: string, control: HTMLElement): HTMLLabelElement {
   return h('label', { class: 'field' }, h('span', null, label), control);
 }
 
-export function numberInput(value: number, o: { min?: number; max?: number; step?: number; onChange: (v: number) => void }): HTMLInputElement {
+export interface NumberOptions {
+  min?: number;
+  max?: number;
+  step?: number;
+  /** Called while the value is being typed or dragged. */
+  onInput?: (v: number) => void;
+  onChange: (v: number) => void;
+}
+
+export function numberInput(value: number, o: NumberOptions): HTMLInputElement {
   const input = h('input', { type: 'number', value: String(value), min: o.min, max: o.max, step: o.step ?? 1 });
-  input.addEventListener('change', () => {
+  const read = () => {
     let v = Number(input.value);
-    if (!Number.isFinite(v)) v = value;
+    if (input.value === '' || !Number.isFinite(v)) v = value;
     if (o.min !== undefined) v = Math.max(o.min, v);
     if (o.max !== undefined) v = Math.min(o.max, v);
+    return v;
+  };
+  input.addEventListener('input', () => input.value !== '' && o.onInput?.(read()));
+  input.addEventListener('change', () => {
+    const v = read();
     input.value = String(v);
     o.onChange(v);
   });
   return input;
+}
+
+/** A slider with its number next to it. */
+export function slider(value: number, o: NumberOptions & { min: number; max: number }): HTMLElement {
+  const range = h('input', { type: 'range', min: o.min, max: o.max, step: o.step ?? 1, value: String(value) });
+  const number = numberInput(value, {
+    ...o,
+    onInput: (v) => {
+      range.value = String(v);
+      o.onInput?.(v);
+    },
+  });
+  range.addEventListener('input', () => {
+    number.value = range.value;
+    o.onInput?.(Number(range.value));
+  });
+  range.addEventListener('change', () => {
+    range.blur();
+    o.onChange(Number(range.value));
+  });
+  return h('div', { class: 'slider' }, range, number);
+}
+
+export interface TextOptions {
+  onInput?: (v: string) => void;
+  onChange: (v: string) => void;
+}
+
+function bindText<T extends HTMLInputElement | HTMLTextAreaElement>(el: T, o: TextOptions): T {
+  el.addEventListener('input', () => o.onInput?.(el.value));
+  el.addEventListener('change', () => o.onChange(el.value));
+  return el;
+}
+
+export const textInput = (value: string, o: TextOptions) => bindText(h('input', { type: 'text', value, spellcheck: false }), o);
+
+export const textArea = (value: string, o: TextOptions) => bindText(h('textarea', { rows: 3, value, spellcheck: false }), o);
+
+export const colorInput = (value: string, o: TextOptions) => bindText(h('input', { type: 'color', value }), o);
+
+export function checkbox(checked: boolean, onChange: (v: boolean) => void): HTMLInputElement {
+  const el = h('input', { type: 'checkbox', checked });
+  el.addEventListener('change', () => {
+    el.blur();
+    onChange(el.checked);
+  });
+  return el;
 }
 
 export function select<T extends string>(value: T, options: [T, string][], onChange: (v: T) => void): HTMLSelectElement {

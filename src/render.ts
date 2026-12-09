@@ -1,0 +1,500 @@
+import type { VideoSample } from 'mediabunny';
+import { Lut, luts } from './luts';
+import { Clip, Layer, Sequence, Title, valueAt, videoAt } from './model';
+
+export type Drawable = VideoSample | ImageBitmap;
+export type Source = (clip: Clip) => Drawable | null;
+
+const VERTEX = `#version 300 es
+layout(location = 0) in vec2 aPos;
+uniform mat3 uMat;
+uniform mat3 uTexMat;
+uniform vec4 uRect;
+out vec2 vUv;
+void main() {
+  vec3 uv = vec3(uRect.xy + aPos * uRect.zw, 1.0);
+  vUv = (uTexMat * uv).xy;
+  gl_Position = vec4((uMat * uv).xy, 0.0, 1.0);
+}`;
+
+// Textures hold premultiplied colour. The grade works on straight colour.
+const CLIP = `#version 300 es
+precision highp float;
+precision highp sampler3D;
+uniform sampler2D uTex;
+uniform sampler3D uLut;
+uniform float uOpacity;
+uniform float uBlack;
+uniform bool uGrade;
+uniform float uExposure;
+uniform float uContrast;
+uniform float uSaturation;
+uniform float uTemperature;
+uniform float uLutSize;
+uniform vec3 uLutMin;
+uniform vec3 uLutScale;
+in vec2 vUv;
+out vec4 color;
+void main() {
+  vec4 t = texture(uTex, vUv);
+  vec3 c = t.a > 0.0 ? t.rgb / t.a : vec3(0.0);
+  if (uGrade) {
+    c = pow(pow(max(c, 0.0), vec3(2.2)) * uExposure, vec3(1.0 / 2.2));
+    c *= vec3(1.0 + 0.25 * uTemperature, 1.0, 1.0 - 0.25 * uTemperature);
+    c = (c - 0.5) * uContrast + 0.5;
+    c = mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, uSaturation);
+    c = clamp(c, 0.0, 1.0);
+  }
+  if (uLutSize > 0.0) {
+    vec3 p = clamp((c - uLutMin) * uLutScale, 0.0, 1.0);
+    c = texture(uLut, (p * (uLutSize - 1.0) + 0.5) / uLutSize).rgb;
+  }
+  color = vec4(c * uBlack * t.a, t.a) * uOpacity;
+}`;
+
+const BLUR = `#version 300 es
+precision highp float;
+uniform sampler2D uTex;
+uniform vec2 uDir;
+uniform float uSigma;
+in vec2 vUv;
+out vec4 color;
+void main() {
+  vec4 sum = vec4(0.0);
+  float total = 0.0;
+  for (int i = -12; i <= 12; i++) {
+    float w = uSigma > 0.0 ? exp(-0.5 * float(i * i) / (uSigma * uSigma)) : float(i == 0);
+    sum += texture(uTex, vUv + uDir * float(i)) * w;
+    total += w;
+  }
+  color = sum / total;
+}`;
+
+const MIX = `#version 300 es
+precision highp float;
+uniform sampler2D uTex;
+uniform sampler2D uTexB;
+uniform float uMix;
+in vec2 vUv;
+out vec4 color;
+void main() {
+  color = mix(texture(uTex, vUv), texture(uTexB, vUv), uMix);
+}`;
+
+const IDENTITY = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+/** Maps the unit square straight onto the whole target. */
+const FULL = new Float32Array([2, 0, 0, 0, 2, 0, -1, -1, 1]);
+const BLUR_SIGMA_TEXELS = 4;
+
+interface Program {
+  id: WebGLProgram;
+  u: Record<string, WebGLUniformLocation | null>;
+}
+
+interface Target {
+  fb: WebGLFramebuffer;
+  tex: WebGLTexture;
+  w: number;
+  h: number;
+}
+
+interface Picture {
+  tex: WebGLTexture;
+  /** What the texture was last filled from. */
+  from: unknown;
+  /** Display size in source pixels. */
+  w: number;
+  h: number;
+  texMat: Float32Array;
+  seen: number;
+}
+
+interface View {
+  width: number;
+  height: number;
+  k: number;
+  ox: number;
+  oy: number;
+  seq: Sequence;
+  frame: number;
+  source: Source;
+}
+
+/** Texture matrix that undoes the rotation and flip a video frame is stored with. */
+function orientation(rotation: number, flip: boolean): Float32Array {
+  // Column-major: [u', v'] = M * [u, v, 1], from display space to stored space.
+  const m =
+    rotation === 90 ? [0, -1, 0, 1, 0, 0, 0, 1, 1]
+    : rotation === 180 ? [-1, 0, 0, 0, -1, 0, 1, 1, 1]
+    : rotation === 270 ? [0, 1, 0, -1, 0, 0, 1, 0, 1]
+    : [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  if (flip) {
+    // Mirror the display u before the rotation is undone.
+    m[6] += m[0];
+    m[7] += m[1];
+    m[0] = -m[0];
+    m[1] = -m[1];
+  }
+  return new Float32Array(m);
+}
+
+function titleCanvas(title: Title, width: number, height: number, k: number): OffscreenCanvas {
+  const canvas = new OffscreenCanvas(width, height);
+  const ctx = canvas.getContext('2d')!;
+  const size = title.size * k;
+  const lines = title.text.split('\n');
+  const lineHeight = size * 1.2;
+  const x = title.align === 'left' ? width * 0.05 : title.align === 'right' ? width * 0.95 : width / 2;
+  const y = height / 2 - ((lines.length - 1) * lineHeight) / 2;
+  ctx.font = `${size}px "${title.font.replace(/"/g, '')}", "Segoe UI", sans-serif`;
+  ctx.textAlign = title.align;
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  if (title.shadow > 0) {
+    ctx.shadowColor = title.shadowColor;
+    ctx.shadowBlur = title.shadow * k;
+    ctx.shadowOffsetX = ctx.shadowOffsetY = title.shadow * k * 0.5;
+  }
+  if (title.outline > 0) {
+    ctx.strokeStyle = title.outlineColor;
+    ctx.lineWidth = title.outline * 2 * k;
+    lines.forEach((line, i) => ctx.strokeText(line, x, y + i * lineHeight));
+    ctx.shadowColor = 'transparent';
+  }
+  ctx.fillStyle = title.color;
+  lines.forEach((line, i) => ctx.fillText(line, x, y + i * lineHeight));
+  return canvas;
+}
+
+export class Renderer {
+  private gl: WebGL2RenderingContext;
+  private clip: Program;
+  private blur: Program;
+  private mix: Program;
+  private pictures = new Map<string, Picture>();
+  private targets = new Map<string, Target>();
+  private lutTextures = new Map<string, { lut: Lut; tex: WebGLTexture }>();
+  private frameNo = 0;
+
+  /** `keep` leaves the finished picture readable after drawing, which encoding a frame needs. */
+  constructor(canvas: HTMLCanvasElement | OffscreenCanvas, keep = false) {
+    const gl = canvas.getContext('webgl2', { alpha: false, antialias: true, preserveDrawingBuffer: keep }) as WebGL2RenderingContext | null;
+    if (!gl) throw new Error('WebGL2 is not available');
+    this.gl = gl;
+    this.clip = this.program(CLIP);
+    this.blur = this.program(BLUR);
+    this.mix = this.program(MIX);
+    const quad = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  }
+
+  dispose(): void {
+    this.gl.getExtension('WEBGL_lose_context')?.loseContext();
+  }
+
+  private program(fragment: string): Program {
+    const gl = this.gl;
+    const id = gl.createProgram()!;
+    for (const [type, text] of [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, fragment]] as const) {
+      const shader = gl.createShader(type)!;
+      gl.shaderSource(shader, text);
+      gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader) ?? 'shader');
+      gl.attachShader(id, shader);
+    }
+    gl.linkProgram(id);
+    if (!gl.getProgramParameter(id, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(id) ?? 'program');
+    const u: Program['u'] = {};
+    const count = gl.getProgramParameter(id, gl.ACTIVE_UNIFORMS) as number;
+    for (let i = 0; i < count; i++) {
+      const name = gl.getActiveUniform(id, i)!.name;
+      u[name] = gl.getUniformLocation(id, name);
+    }
+    gl.useProgram(id);
+    gl.uniform1i(u.uTex, 0);
+    if (u.uLut) gl.uniform1i(u.uLut, 1);
+    if (u.uTexB) gl.uniform1i(u.uTexB, 1);
+    return { id, u };
+  }
+
+  private texture(): WebGLTexture {
+    const gl = this.gl;
+    const tex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return tex;
+  }
+
+  /** An off-screen picture to draw into; made or resized on demand. */
+  private target(name: string, w: number, h: number): Target {
+    const gl = this.gl;
+    let t = this.targets.get(name);
+    if (!t) {
+      t = { fb: gl.createFramebuffer()!, tex: this.texture(), w: 0, h: 0 };
+      this.targets.set(name, t);
+    }
+    if (t.w !== w || t.h !== h) {
+      gl.bindTexture(gl.TEXTURE_2D, t.tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fb);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t.tex, 0);
+      t.w = w;
+      t.h = h;
+    }
+    return t;
+  }
+
+  private lutTexture(path: string): { lut: Lut; tex: WebGLTexture } | null {
+    const lut = luts.get(path);
+    if (!lut) return null;
+    const gl = this.gl;
+    let entry = this.lutTextures.get(path);
+    if (!entry || entry.lut !== lut) {
+      if (entry) gl.deleteTexture(entry.tex);
+      const tex = gl.createTexture()!;
+      gl.bindTexture(gl.TEXTURE_3D, tex);
+      for (const side of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, side, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA16F, lut.size, lut.size, lut.size, 0, gl.RGBA, gl.FLOAT, lut.data);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+      entry = { lut, tex };
+      this.lutTextures.set(path, entry);
+    }
+    return entry;
+  }
+
+  /** The texture of a clip for this frame, uploaded only when its content changed. */
+  private picture(clip: Clip, view: View): Picture | null {
+    const gl = this.gl;
+    let from: unknown;
+    let upload: (() => void) | null = null;
+    let w = view.seq.width;
+    let h = view.seq.height;
+    let texMat: Float32Array = IDENTITY;
+    if (clip.title) {
+      const cw = Math.max(1, Math.round(w * view.k));
+      const ch = Math.max(1, Math.round(h * view.k));
+      from = `${JSON.stringify(clip.title)}:${cw}:${ch}`;
+      const title = clip.title;
+      upload = () => gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, titleCanvas(title, cw, ch, cw / w));
+    } else {
+      const src = view.source(clip);
+      if (!src) return null;
+      from = src;
+      if ('displayWidth' in src) {
+        w = src.displayWidth;
+        h = src.displayHeight;
+        texMat = orientation(src.rotation, src.flip);
+        upload = () => {
+          const frame = src.toVideoFrame();
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
+          frame.close();
+        };
+      } else {
+        w = src.width;
+        h = src.height;
+        upload = () => gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+      }
+    }
+    let pic = this.pictures.get(clip.id);
+    if (!pic) {
+      pic = { tex: this.texture(), from: null, w, h, texMat, seen: 0 };
+      this.pictures.set(clip.id, pic);
+    }
+    if (pic.from !== from) {
+      gl.bindTexture(gl.TEXTURE_2D, pic.tex);
+      upload();
+      Object.assign(pic, { from, w, h, texMat });
+    }
+    pic.seen = this.frameNo;
+    return pic;
+  }
+
+  private pass(program: Program, target: Target | null, view: View | null, mat: Float32Array, texMat: Float32Array, rect: number[]): void {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target?.fb ?? null);
+    if (view) {
+      // The sequence frame inside the output; anything outside stays black.
+      gl.viewport(0, 0, view.width, view.height);
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(Math.round(view.ox), Math.round(view.oy), Math.round(view.seq.width * view.k), Math.round(view.seq.height * view.k));
+      gl.enable(gl.BLEND);
+    } else {
+      gl.viewport(0, 0, target!.w, target!.h);
+      gl.disable(gl.SCISSOR_TEST);
+      gl.disable(gl.BLEND);
+    }
+    gl.uniformMatrix3fv(program.u.uMat, false, mat);
+    gl.uniformMatrix3fv(program.u.uTexMat, false, texMat);
+    gl.uniform4fv(program.u.uRect, rect);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  /** Blurs a picture into an off-screen target and returns that target. */
+  private blurred(pic: Picture, sigma: number): Target {
+    const gl = this.gl;
+    const shrink = Math.min(1, BLUR_SIGMA_TEXELS / sigma);
+    const w = Math.max(8, Math.round(pic.w * shrink));
+    const h = Math.max(8, Math.round(pic.h * shrink));
+    const a = this.target('blurA', w, h);
+    const b = this.target('blurB', w, h);
+    gl.useProgram(this.blur.id);
+    gl.activeTexture(gl.TEXTURE0);
+
+    gl.bindTexture(gl.TEXTURE_2D, pic.tex);
+    if (shrink < 0.5) {
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    }
+    gl.uniform1f(this.blur.u.uSigma, 0);
+    gl.uniform2f(this.blur.u.uDir, 0, 0);
+    this.pass(this.blur, a, null, FULL, pic.texMat, [0, 0, 1, 1]);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+
+    gl.uniform1f(this.blur.u.uSigma, (sigma * w) / pic.w);
+    gl.uniform2f(this.blur.u.uDir, 1 / w, 0);
+    gl.bindTexture(gl.TEXTURE_2D, a.tex);
+    this.pass(this.blur, b, null, FULL, IDENTITY, [0, 0, 1, 1]);
+
+    gl.uniform1f(this.blur.u.uSigma, (sigma * h) / pic.h);
+    gl.uniform2f(this.blur.u.uDir, 0, 1 / h);
+    gl.bindTexture(gl.TEXTURE_2D, b.tex);
+    this.pass(this.blur, a, null, FULL, IDENTITY, [0, 0, 1, 1]);
+    return a;
+  }
+
+  private drawLayer(layer: Layer, view: View, target: Target | null): void {
+    const gl = this.gl;
+    const { clip } = layer;
+    const { seq, k } = view;
+    const pic = this.picture(clip, view);
+    if (!pic) return;
+    const local = view.frame - clip.start;
+    const opacity = Math.min(1, Math.max(0, valueAt(clip, 'opacity', local) / 100)) * layer.alpha;
+    if (opacity <= 0) return;
+
+    const base = Math.min(seq.width / pic.w, seq.height / pic.h);
+    let tex = pic.tex;
+    let texMat = pic.texMat;
+    if (clip.blur > 0) {
+      tex = this.blurred(pic, clip.blur / base).tex;
+      texMat = IDENTITY;
+    }
+
+    const fit = base * (valueAt(clip, 'scale', local) / 100);
+    const dw = pic.w * fit;
+    const dh = pic.h * fit;
+    const angle = (valueAt(clip, 'rotation', local) * Math.PI) / 180;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const cx = view.ox + (seq.width / 2 + valueAt(clip, 'x', local)) * k;
+    const cy = view.oy + (seq.height / 2 + valueAt(clip, 'y', local)) * k;
+    const ax = (2 * k * dw * cos) / view.width;
+    const bx = (-2 * k * dh * sin) / view.width;
+    const ay = (-2 * k * dw * sin) / view.height;
+    const by = (-2 * k * dh * cos) / view.height;
+    const mat = new Float32Array([
+      ax, ay, 0,
+      bx, by, 0,
+      (2 * cx) / view.width - 1 - (ax + bx) / 2, 1 - (2 * cy) / view.height - (ay + by) / 2, 1,
+    ]);
+    const cl = clip.cropL / 100;
+    const ct = clip.cropT / 100;
+    const cw = Math.max(0, 1 - cl - clip.cropR / 100);
+    const ch = Math.max(0, 1 - ct - clip.cropB / 100);
+
+    const p = this.clip;
+    gl.useProgram(p.id);
+    gl.uniform1f(p.u.uOpacity, opacity);
+    gl.uniform1f(p.u.uBlack, layer.black);
+    const graded = clip.exposure !== 0 || clip.contrast !== 0 || clip.saturation !== 100 || clip.temperature !== 0;
+    gl.uniform1i(p.u.uGrade, graded ? 1 : 0);
+    if (graded) {
+      gl.uniform1f(p.u.uExposure, Math.pow(2, clip.exposure));
+      gl.uniform1f(p.u.uContrast, 1 + clip.contrast / 100);
+      gl.uniform1f(p.u.uSaturation, clip.saturation / 100);
+      gl.uniform1f(p.u.uTemperature, clip.temperature / 100);
+    }
+    const lut = clip.lut ? this.lutTexture(clip.lut) : null;
+    gl.uniform1f(p.u.uLutSize, lut ? lut.lut.size : 0);
+    if (lut) {
+      const { min, max } = lut.lut;
+      gl.uniform3f(p.u.uLutMin, min[0], min[1], min[2]);
+      gl.uniform3f(p.u.uLutScale, 1 / (max[0] - min[0]), 1 / (max[1] - min[1]), 1 / (max[2] - min[2]));
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_3D, lut.tex);
+    }
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    this.pass(p, target, view, mat, texMat, [cl, ct, cw, ch]);
+  }
+
+  private clear(target: Target, view: View): Target {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fb);
+    gl.viewport(0, 0, view.width, view.height);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    return target;
+  }
+
+  draw(width: number, height: number, seq: Sequence, frame: number, source: Source): void {
+    const gl = this.gl;
+    this.frameNo++;
+    const k = Math.min(width / seq.width, height / seq.height);
+    const view: View = { width, height, k, ox: (width - seq.width * k) / 2, oy: (height - seq.height * k) / 2, seq, frame, source };
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, width, height);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    for (const track of seq.tracks) {
+      if (track.kind !== 'video' || track.muted) continue;
+      const shown = videoAt(seq, track.id, frame);
+      if (!shown) continue;
+      if (shown.mix === null) {
+        for (const layer of shown.layers) this.drawLayer(layer, view, null);
+        continue;
+      }
+      // A cross dissolve: both sides are drawn on their own, then blended onto the picture.
+      const a = this.clear(this.target('mixA', width, height), view);
+      this.drawLayer(shown.layers[0], view, a);
+      const b = this.clear(this.target('mixB', width, height), view);
+      this.drawLayer(shown.layers[1], view, b);
+      gl.useProgram(this.mix.id);
+      gl.uniform1f(this.mix.u.uMix, shown.mix);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, b.tex);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, a.tex);
+      this.pass(this.mix, null, view, FULL, IDENTITY, [0, 0, 1, 1]);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.activeTexture(gl.TEXTURE0);
+    }
+
+    for (const [id, pic] of this.pictures) {
+      if (pic.seen !== this.frameNo) {
+        gl.deleteTexture(pic.tex);
+        this.pictures.delete(id);
+      }
+    }
+  }
+}
+
+/** Draws one frame of the sequence. The preview and the export both draw through here. */
+export function composite(renderer: Renderer, width: number, height: number, seq: Sequence, frame: number, source: Source): void {
+  renderer.draw(width, height, seq, frame, source);
+}

@@ -3,7 +3,7 @@ import type { IconName } from './ui';
 
 export interface Command {
   id: string;
-  group: 'file' | 'edit' | 'tools' | 'view' | 'playback' | 'marks';
+  group: 'file' | 'edit' | 'clip' | 'tools' | 'view' | 'playback' | 'marks';
   icon: IconName;
   /** Default binding, e.g. "Ctrl+Shift+KeyS". Uses physical key codes so it works on any keyboard layout. */
   keys: string;
