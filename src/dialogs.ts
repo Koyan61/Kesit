@@ -1,4 +1,4 @@
-import { EXPORT_PRESETS, ExportCodec, canEncode, exportVideo, suggestMbps } from './exporter';
+import { EXPORT_PRESETS, ExportCodec, exportRoute, exportVideo, suggestMbps } from './exporter';
 import { t } from './i18n';
 import { Command, allCommands, bindingOf, comboFromEvent, comboLabel, findByBinding, resetBindings, setBinding } from './keys';
 import { clipEnd, seqEnd } from './model';
@@ -64,7 +64,7 @@ export function openExportDialog(): void {
         const width = even(state.width);
         const height = even(state.height);
         const bitrate = state.mbps * 1_000_000;
-        if (!(await canEncode(state.codec, width, height, bitrate))) {
+        if (!(await exportRoute(state.codec, width, height, bitrate))) {
           toast(t('export.unsupported'), 'error');
           return;
         }
@@ -94,16 +94,21 @@ async function runExport(opts: Parameters<typeof exportVideo>[1]): Promise<void>
   });
   try {
     const seq = structuredClone(store.seq);
-    const ok = await exportVideo(seq, opts, (done) => {
+    const result = await exportVideo(seq, opts, (done, stage) => {
       bar.value = done;
+      if (stage === 'convert') {
+        label.textContent = `${t('export.converting')} ${Math.round(done * 100)}%`;
+        return;
+      }
       const left = done > 0.02 ? Math.round(((performance.now() - started) / 1000) * (1 / done - 1)) : null;
       label.textContent = `${Math.round(done * 100)}%${left !== null ? ` · ${t('export.remaining', { seconds: left })}` : ''}`;
     }, () => cancelled);
     finished = true;
     dlg.close();
-    if (!ok) toast(t('export.cancelled'));
-    else if (isTauri) toast(t('export.done'), 'info', { label: t('export.reveal'), icon: 'reveal', run: () => void reveal(opts.path) });
-    else toast(t('export.done'));
+    const message = t(result === 'kept-h264' ? 'export.keptH264' : 'export.done');
+    if (result === 'cancelled') toast(t('export.cancelled'));
+    else if (isTauri) toast(message, 'info', { label: t('export.reveal'), icon: 'reveal', run: () => void reveal(opts.path) });
+    else toast(message);
   } catch (e) {
     finished = true;
     dlg.close();

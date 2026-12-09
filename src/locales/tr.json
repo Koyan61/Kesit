@@ -195,6 +195,8 @@
   "export.unsupported": "Bu bilgisayar seçilen kodekle bu boyutu kodlayamıyor.",
   "export.fileType": "MP4 video",
   "export.progress": "Dışa aktarılıyor…",
+  "export.converting": "H.265'e dönüştürülüyor…",
+  "export.keptH264": "Bu bilgisayarda hiçbir H.265 kodlayıcı çalışmadı; video H.264 olarak kaydedildi.",
   "export.remaining": "{seconds} sn kaldı",
   "export.cancelled": "Dışa aktarma iptal edildi",
   "export.done": "Dışa aktarma tamamlandı",

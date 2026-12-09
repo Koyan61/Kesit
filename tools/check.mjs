@@ -243,25 +243,21 @@ function checkFile(name, r, width, height, codec) {
   check(`${name}: the title is drawn`, (() => { let n = 0; const b = r.exported[5]; for (let i = 0; i < b.length; i += 3) if (b[i] > 215 && b[i + 1] > 170 && b[i + 2] < 70) n++; return n; })() > 3000);
 }
 
-/** Whether the web view on this computer has an H.265 encoder for a frame size. Many do not. */
-async function hasHevc(width, height) {
-  const ok = await ev(`
-    for (const level of ['L93', 'L120', 'L123', 'L150', 'L153', 'L156']) {
-      const config = { codec: 'hvc1.1.6.' + level + '.B0', width: ${width}, height: ${height}, bitrate: 12e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' };
-      if ((await VideoEncoder.isConfigSupported(config).catch(() => null))?.supported) return true;
-    }
-    return false;
-  `);
-  if (!ok) {
+/** Whether H.265 can be made here: by the web view's own encoder, or as H.264 that FFmpeg converts. */
+async function hasHevc(width, height, bitrate) {
+  const route = await ev(`return await kesit.exportRoute('hevc', ${width}, ${height}, ${bitrate});`);
+  if (route) {
+    console.log(`\n   H.265 at ${width}x${height} goes ${route === 'ffmpeg' ? 'through FFmpeg' : 'straight to the web view encoder'}`);
+  } else {
     skipped++;
-    console.log(`SKIP  H.265 at ${width}x${height}: this computer's web view has no H.265 encoder`);
+    console.log(`SKIP  H.265 at ${width}x${height}: no encoder in the web view and no FFmpeg`);
   }
-  return ok;
+  return !!route;
 }
 
 const scenarios = {
   async hevc() {
-    if (!(await hasHevc(W, H))) return;
+    if (!(await hasHevc(W, H, 12e6))) return;
     const r = await scenario('hevc', `const SOURCE = 'ramp.mp4';${MIXED}`, [5, 30, 45], { codec: 'hevc', bitrate: 12e6 });
     checkFile('hevc', r, W, H, 'hevc');
   },
@@ -271,7 +267,7 @@ const scenarios = {
     const files = { 'uhd.mp4': `${MEDIA}/uhd.mp4`, 'pattern.mp4': `${MEDIA}/pattern.mp4` };
     const build = `kesit.store.edit((q) => { q.width = 3840; q.height = 2160; }); const SOURCE = 'uhd.mp4';${MIXED}`;
     for (const [codec, name] of [['avc', 'h264'], ['hevc', 'hevc']]) {
-      if (codec === 'hevc' && !(await hasHevc(3840, 2160))) continue;
+      if (codec === 'hevc' && !(await hasHevc(3840, 2160, 45e6))) continue;
       const r = await scenario(`uhd-${name}`, build, [5, 30, 45], { width: 3840, height: 2160, codec, bitrate: 45e6, files, floor: 28 });
       checkFile(`uhd-${name}`, r, 3840, 2160, name);
     }

@@ -135,8 +135,13 @@ export function conformSequence(id: string, first: string, fps: number, onProgre
 
 export interface ExportFile {
   stream: WritableStream<StreamTargetChunk>;
-  /** Moves the finished file into place and returns its path. */
+  /** Moves the finished file into place. */
   finish(): Promise<void>;
+  /**
+   * Has FFmpeg turn the finished H.264 file into H.265. Resolves to the encoder it used, or to an empty string
+   * when no encoder worked and the H.264 file was kept.
+   */
+  convert(bitrate: number, seconds: number, onProgress: (p: number) => void): Promise<string>;
   abort(): Promise<void>;
 }
 
@@ -151,6 +156,8 @@ export async function openExportFile(path: string): Promise<ExportFile> {
   return {
     stream,
     finish: () => invoke<void>('export_finish', { id, path }),
+    convert: (bitrate, seconds, onProgress) =>
+      withProgress(`export-${id}`, onProgress, () => invoke<string>('export_convert', { id, path, bitrate, seconds })),
     abort: () => invoke<void>('export_abort', { id }),
   };
 }

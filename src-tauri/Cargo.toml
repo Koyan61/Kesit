@@ -1,6 +1,6 @@
 [package]
 name = "kesit"
-version = "0.2.0"
+version = "0.2.1"
 description = "A small, fast video editor"
 authors = ["BAKKAL"]
 edition = "2021"

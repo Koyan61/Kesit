@@ -1,7 +1,7 @@
 import { confirmClose, importPicked, openProjectPath, registerCommands, restoreSession, startAutosave } from './actions';
 import { t } from './i18n';
 import { installKeyHandler, loadKeyboardLayout, run } from './keys';
-import { exportVideo } from './exporter';
+import { exportRoute, exportVideo } from './exporter';
 import { luts } from './luts';
 import { media } from './media';
 import * as model from './model';
@@ -112,7 +112,7 @@ async function start(): Promise<void> {
   startAutosave();
   await restoreSession();
 
-  if (import.meta.env.DEV) Object.assign(window, { kesit: { store, player, media, luts, timeline, run, model, exportVideo, openProjectPath } });
+  if (import.meta.env.DEV) Object.assign(window, { kesit: { store, player, media, luts, timeline, run, model, exportRoute, exportVideo, openProjectPath } });
 }
 
 void start();

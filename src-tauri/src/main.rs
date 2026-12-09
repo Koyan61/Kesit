@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tauri::ipc::{InvokeBody, Request};
@@ -21,6 +21,9 @@ struct AppState {
     next_export: AtomicU32,
     /// Running FFmpeg processes, killed when the app exits.
     children: Children,
+    /// Process id of the FFmpeg that is converting an export, or 0.
+    converting: Arc<AtomicU32>,
+    convert_cancelled: Arc<AtomicBool>,
 }
 
 fn err<E: std::fmt::Display>(e: E) -> String {
@@ -108,7 +111,15 @@ const H264: [&str; 14] = [
 const AAC: [&str; 6] = ["-c:a", "aac", "-b:a", "256k", "-ac", "2"];
 
 /// Runs FFmpeg to completion, reporting progress to the window.
-fn run_ffmpeg(app: &AppHandle, children: &Children, id: &str, args: Vec<String>, out: &Path, seconds: f64) -> Result<(), String> {
+fn run_ffmpeg(
+    app: &AppHandle,
+    children: &Children,
+    running: Option<&AtomicU32>,
+    id: &str,
+    args: Vec<String>,
+    out: &Path,
+    seconds: f64,
+) -> Result<(), String> {
     let part = out.with_extension("part");
     let mut child = tool("ffmpeg")
         .args(["-y", "-nostdin", "-loglevel", "error", "-progress", "pipe:1", "-nostats"])
@@ -120,6 +131,9 @@ fn run_ffmpeg(app: &AppHandle, children: &Children, id: &str, args: Vec<String>,
         .spawn()
         .map_err(|e| format!("FFmpeg could not be started: {e}"))?;
     let pid = child.id();
+    if let Some(slot) = running {
+        slot.store(pid, Ordering::Relaxed);
+    }
     let stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
     children.lock().unwrap().insert(pid, child);
@@ -140,9 +154,15 @@ fn run_ffmpeg(app: &AppHandle, children: &Children, id: &str, args: Vec<String>,
             }
         }
     }
+    if let Some(slot) = running {
+        slot.store(0, Ordering::Relaxed);
+    }
     let status = match children.lock().unwrap().remove(&pid) {
         Some(mut child) => child.wait().map_err(err)?,
-        None => return Err("cancelled".into()),
+        None => {
+            let _ = fs::remove_file(&part);
+            return Err("cancelled".into());
+        }
     };
     let log = errors.join().unwrap_or_default();
     if !status.success() {
@@ -169,7 +189,7 @@ async fn conform(app: AppHandle, state: State<'_, AppState>, id: String, path: S
                 args.extend(["-map", "0:a:0", "-vn"].map(String::from));
             }
             args.extend(AAC.map(String::from));
-            run_ffmpeg(&app, &children, &id, args, &out, seconds)?;
+            run_ffmpeg(&app, &children, None, &id, args, &out, seconds)?;
         }
         Ok(out.to_string_lossy().into_owned())
     })
@@ -209,7 +229,7 @@ async fn conform_sequence(app: AppHandle, state: State<'_, AppState>, id: String
             args.extend(["-framerate".into(), fps.to_string(), "-start_number".into(), start.to_string(), "-i".into()]);
             args.push(pattern.to_string_lossy().into_owned());
             args.extend(H264.map(String::from));
-            run_ffmpeg(&app, &children, &id, args, &out, count as f64 / fps)?;
+            run_ffmpeg(&app, &children, None, &id, args, &out, count as f64 / fps)?;
         }
         Ok(out.to_string_lossy().into_owned())
     })
@@ -273,11 +293,71 @@ fn export_finish(state: State<'_, AppState>, id: u32, path: String) -> Result<()
     fs::rename(&part, &path).map_err(err)
 }
 
+/// Hardware encoders first; the software one works wherever FFmpeg was built with it.
+const HEVC_ENCODERS: [&str; 4] = ["hevc_nvenc", "hevc_amf", "hevc_qsv", "libx265"];
+
+/// Turns a finished H.264 export into H.265 with the first FFmpeg encoder that works on this computer.
+/// Returns that encoder's name, or an empty string when none worked and the H.264 file was kept instead.
+#[tauri::command]
+async fn export_convert(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: u32,
+    path: String,
+    bitrate: u64,
+    seconds: f64,
+) -> Result<String, String> {
+    let (file, part) = state.exports.lock().unwrap().remove(&id).ok_or("unknown export")?;
+    file.sync_all().map_err(err)?;
+    drop(file);
+    let children = state.children.clone();
+    let running = state.converting.clone();
+    let cancelled = state.convert_cancelled.clone();
+    cancelled.store(false, Ordering::Relaxed);
+    tauri::async_runtime::spawn_blocking(move || {
+        let out = PathBuf::from(&path);
+        let event = format!("export-{id}");
+        for encoder in HEVC_ENCODERS {
+            if cancelled.load(Ordering::Relaxed) {
+                break;
+            }
+            let mut args: Vec<String> = vec!["-i".into(), part.to_string_lossy().into_owned()];
+            args.extend(["-map", "0:v:0", "-map", "0:a:0?", "-c:v", encoder, "-b:v"].map(String::from));
+            args.push(bitrate.to_string());
+            args.extend(["-pix_fmt", "yuv420p", "-tag:v", "hvc1", "-c:a", "copy"].map(String::from));
+            if encoder == "libx265" {
+                args.extend(["-preset", "fast", "-x265-params", "log-level=error"].map(String::from));
+            }
+            if run_ffmpeg(&app, &children, Some(&running), &event, args, &out, seconds).is_ok() {
+                let _ = fs::remove_file(&part);
+                return Ok(encoder.to_owned());
+            }
+        }
+        if cancelled.load(Ordering::Relaxed) {
+            let _ = fs::remove_file(&part);
+            return Err("cancelled".into());
+        }
+        let _ = fs::remove_file(&out);
+        fs::rename(&part, &out).map_err(err)?;
+        Ok(String::new())
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Drops an export that is being written, or stops the conversion that follows it.
 #[tauri::command]
 fn export_abort(state: State<'_, AppState>, id: u32) {
     if let Some((file, part)) = state.exports.lock().unwrap().remove(&id) {
         drop(file);
         let _ = fs::remove_file(part);
+    }
+    state.convert_cancelled.store(true, Ordering::Relaxed);
+    let pid = state.converting.swap(0, Ordering::Relaxed);
+    if pid != 0 {
+        if let Some(mut child) = state.children.lock().unwrap().remove(&pid) {
+            let _ = child.kill();
+        }
     }
 }
 
@@ -298,6 +378,7 @@ fn main() {
             export_open,
             export_write,
             export_finish,
+            export_convert,
             export_abort,
         ])
         .build(tauri::generate_context!())

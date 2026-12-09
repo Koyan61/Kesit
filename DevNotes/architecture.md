@@ -124,11 +124,19 @@ has no defaults for them: Ctrl+Shift+F freeze frame, Alt+Left/Right previous and
 - 4K (2026-12-09, `check.mjs uhd`): a 3840x2160 sequence with a 4K source, title, dissolve, blur and LUT exported as
   H.264 at the YouTube 4K bitrate: 60 frames in about 2.5 s on a Radeon RX 6600, frames and sound match the preview.
 - H.265 depends on the computer. On the development machine (WebView2 158, Radeon RX 6600) the web view supports no
-  H.265 encoder configuration at any size, with or without hardware acceleration, so an H.265 file has never been
-  made by Kesit there and that path is untested. Windows' own Media Foundation H.265 encoder fails there too
-  (`ffmpeg -c:v hevc_mf`), while AMD's encoder works through FFmpeg (`hevc_amf`). The export dialog asks
-  `canEncode()` first and answers "This computer cannot encode that size with the chosen codec" (checked through
-  the real dialog). If H.265 must work everywhere, the way is to encode H.264 as now and let FFmpeg convert it.
+  H.265 encoder configuration at any size, with or without hardware acceleration. Windows' own Media Foundation
+  H.265 encoder fails there too (`ffmpeg -c:v hevc_mf`), while AMD's encoder works through FFmpeg (`hevc_amf`).
+- H.265 through FFmpeg (0.2.1, 2026-12-09). `exportRoute()` answers `direct` when the web view can encode the codec,
+  `ffmpeg` when it cannot but the request is H.265 in the desktop app with FFmpeg present, else null (the dialog
+  then says "This computer cannot encode that size with the chosen codec"). On the `ffmpeg` route the export is
+  written as H.264 at twice the asked bitrate (when the encoder accepts that), then `export_convert` in `main.rs`
+  re-encodes the video to the asked bitrate and copies the sound. It tries `hevc_nvenc`, `hevc_amf`, `hevc_qsv`,
+  then `libx265`, and takes the first that runs; a missing hardware encoder fails within a moment. If none runs,
+  the H.264 file is kept and the user is told. Cancel kills FFmpeg and removes every partial file.
+  Checked with `check.mjs hevc uhd`: 720p and 4K files are HEVC Main, tagged `hvc1`, made by `hevc_amf`, with
+  frames and sound matching the preview; a cancel during the conversion left no file and no FFmpeg process.
+  Not checked: the direct H.265 route (no computer with a web view encoder at hand), the kept-H.264 case, and
+  `libx265` inside the app (its FFmpeg arguments were run by hand).
 
 ## Timeline (`src/timeline.ts`, `src/model.ts`)
 
@@ -149,7 +157,7 @@ has no defaults for them: Ctrl+Shift+F freeze frame, Alt+Left/Right previous and
   The `hevc` and `uhd` scenarios skip H.265 with a SKIP line on a computer whose web view cannot encode it.
   Its clips are made by FFmpeg on the first run in `test-media/check`. `color=red` from FFmpeg decodes to
   (253, 23, 0) in the web view, not pure red, which is why the script measures against that.
-- Release build (2026-12-09, `npm run tauri build -- --no-bundle`, 3.7 MB, 0.2.0): `window.kesit` does not exist
+- Release build (2026-12-09, `npm run tauri build -- --no-bundle`, 3.7 MB, first for 0.2.0 and again for 0.2.1): `window.kesit` does not exist
   there, so the script cannot run against it. It was started with the debugging port and a project set as the last
   project: media opened, the WebGL preview drew a blurred clip, a dissolve and a rotated title, Space played, Ctrl+T
   and undo worked, About showed 0.2.0. Export was not run in the release build (its save dialog is native), and the

@@ -195,6 +195,8 @@
   "export.unsupported": "This computer cannot encode that size with the chosen codec.",
   "export.fileType": "MP4 video",
   "export.progress": "Exporting…",
+  "export.converting": "Converting to H.265…",
+  "export.keptH264": "No H.265 encoder worked on this computer, so the video was saved as H.264.",
   "export.remaining": "{seconds} s left",
   "export.cancelled": "Export cancelled",
   "export.done": "Export finished",

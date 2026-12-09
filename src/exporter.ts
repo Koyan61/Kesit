@@ -6,7 +6,7 @@ import { playClip } from './audio';
 import { luts } from './luts';
 import { media } from './media';
 import { Sequence, mediaFrames, seqEnd, sourceAt, stepOf, trackById, visibleClips } from './model';
-import { downloadBlob, isTauri, openExportFile } from './platform';
+import { downloadBlob, ffmpegVersion, isTauri, openExportFile } from './platform';
 import { Drawable, Renderer, composite } from './render';
 
 export type ExportCodec = 'avc' | 'hevc';
@@ -43,8 +43,19 @@ export function suggestMbps(width: number, height: number, fps: number): number 
   return Math.max(2, Math.round(base * (fps > 30 ? 1.5 : 1)));
 }
 
-export const canEncode = (codec: ExportCodec, width: number, height: number, bitrate: number) =>
-  canEncodeVideo(codec, { width, height, bitrate });
+export type ExportRoute = 'direct' | 'ffmpeg';
+export type ExportResult = 'done' | 'cancelled' | 'kept-h264';
+export type ExportStage = 'render' | 'convert';
+
+/**
+ * How a codec can be made on this computer: by the web view's own encoder, or as H.264 that FFmpeg then turns
+ * into H.265. Null when neither works.
+ */
+export async function exportRoute(codec: ExportCodec, width: number, height: number, bitrate: number): Promise<ExportRoute | null> {
+  if (await canEncodeVideo(codec, { width, height, bitrate })) return 'direct';
+  const viaFfmpeg = codec === 'hevc' && isTauri && (await canEncodeVideo('avc', { width, height, bitrate })) && !!(await ffmpegVersion());
+  return viaFfmpeg ? 'ffmpeg' : null;
+}
 
 const AUDIO_RATE = 48000;
 // The Windows AAC encoder tops out at 192 kbit/s.
@@ -111,17 +122,23 @@ async function renderAudio(seq: Sequence, from: number, to: number): Promise<Aud
   return await ctx.startRendering();
 }
 
-/** Renders the sequence to an MP4 file. Resolves to false when cancelled. */
+/** Renders the sequence to an MP4 file. */
 export async function exportVideo(
   seq: Sequence,
   opts: ExportOptions,
-  onProgress: (done: number) => void,
+  onProgress: (done: number, stage: ExportStage) => void,
   cancelled: () => boolean,
-): Promise<boolean> {
+): Promise<ExportResult> {
   const { fps } = seq;
   const to = Math.min(opts.to, seqEnd(seq));
   const total = to - opts.from;
   if (total <= 0) throw new Error('empty range');
+
+  const route = await exportRoute(opts.codec, opts.width, opts.height, opts.bitrate);
+  if (!route) throw new Error('no encoder');
+  // The H.264 that FFmpeg will re-encode gets twice the bitrate where the encoder allows it, to lose less.
+  const doubled = route === 'ffmpeg' && (await canEncodeVideo('avc', { width: opts.width, height: opts.height, bitrate: opts.bitrate * 2 }));
+  const firstPass = doubled ? opts.bitrate * 2 : opts.bitrate;
 
   const file = isTauri ? await openExportFile(opts.path) : null;
   const target = file ? new StreamTarget(file.stream, { chunked: true, chunkSize: 4 * 1024 * 1024 }) : new BufferTarget();
@@ -131,8 +148,8 @@ export async function exportVideo(
   const canvas = new OffscreenCanvas(opts.width, opts.height);
   const renderer = new Renderer(canvas, true);
   const videoSource = new CanvasSource(canvas, {
-    codec: opts.codec,
-    bitrate: opts.bitrate,
+    codec: route === 'ffmpeg' ? 'avc' : opts.codec,
+    bitrate: firstPass,
     keyFrameInterval: 2,
     latencyMode: 'quality',
     hardwareAcceleration: 'prefer-hardware',
@@ -163,7 +180,7 @@ export async function exportVideo(
         renderer.dispose();
         await output.cancel();
         await file?.abort();
-        return false;
+        return 'cancelled';
       }
       const drawables = new Map<string, Drawable>();
       const shown = visibleClips(seq, frame);
@@ -195,19 +212,29 @@ export async function exportVideo(
         await audioSource.add(await renderAudio(seq, audioDone, chunkEnd));
         audioDone = chunkEnd;
       }
-      onProgress((frame - opts.from + 1) / total);
+      onProgress((frame - opts.from + 1) / total, 'render');
     }
     await closeCursors();
     await output.finalize();
     renderer.dispose();
+    if (file && route === 'ffmpeg') {
+      const watch = setInterval(() => cancelled() && void file.abort(), 200);
+      try {
+        const encoder = await file.convert(opts.bitrate, total / fps, (p) => onProgress(p, 'convert'));
+        return encoder ? 'done' : 'kept-h264';
+      } finally {
+        clearInterval(watch);
+      }
+    }
     if (file) await file.finish();
     else downloadBlob(new Blob([(target as BufferTarget).buffer!], { type: 'video/mp4' }), opts.path);
-    return true;
+    return 'done';
   } catch (e) {
     await closeCursors();
     renderer.dispose();
     if (output.state === 'started') await output.cancel().catch(() => {});
     await file?.abort().catch(() => {});
+    if (cancelled()) return 'cancelled';
     throw e;
   }
 }
