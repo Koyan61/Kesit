@@ -119,7 +119,7 @@ class Bin {
         this.selected = ref.id;
         this.update();
         showMenu(row, [
-          { icon: 'addToTimeline', label: t('cmd.clip.addToTimeline'), hint: hint('clip.addToTimeline'), run: () => run('clip.addToTimeline') },
+          menuItem('clip.addToTimeline', 'addToTimeline'), menuItem('clip.insertToTimeline', 'insert'),
           { icon: 'trash', label: t('bin.remove'), run: () => media.remove(ref.id) },
         ]);
       },
@@ -152,7 +152,7 @@ class Bin {
       removeEventListener('mouseup', up);
       if (!chip) return;
       chip.remove();
-      timeline.mediaDrop(ev.clientX, ev.clientY, item.ref);
+      timeline.mediaDrop(ev.clientX, ev.clientY, item.ref, ev.ctrlKey);
     };
     addEventListener('mousemove', move);
     addEventListener('mouseup', up);
@@ -439,13 +439,16 @@ class Inspector {
 
     if (timed.length) {
       const frames = (c: Clip, s: Sequence) => mediaFrames(media.get(c.media)?.ref, s.fps);
+      const moving = timed.filter((c) => video.includes(c));
+      const sounding = timed.filter((c) => audio.includes(c));
       out.push(section('speed', 'speed', t('inspector.speedSection'),
         num('speed', t('inspector.speed'), timed[0].speed, timed, { min: 10, max: 1000 }, (c, v, s) => {
           setSpeed(s, c, v);
           fitToSource(c, frames(c, s));
         }),
         field(t('inspector.reverse'), checkbox(timed[0].reverse, (v) => this.commit(each(timed, (c) => setReverse(c, v))))),
-        field(t('inspector.freeze'), checkbox(timed[0].freeze, (v) => this.commit(each(timed, (c, s) => {
+        !!sounding.length && field(t('inspector.keepPitch'), checkbox(sounding[0].keepPitch, (v) => this.commit(each(sounding, (c) => (c.keepPitch = v))))),
+        !!moving.length && field(t('inspector.freeze'), checkbox(moving[0].freeze, (v) => this.commit(each(moving, (c, s) => {
           c.freeze = v;
           fitToSource(c, frames(c, s));
         }))))));
@@ -456,7 +459,7 @@ class Inspector {
     out.push(
       section('keys', 'key', t('inspector.keys'),
         field(t('inspector.interpolation'), select<Ease>(keyHere?.ease ?? this.ease, [
-          ['linear', t('inspector.linear')], ['ease', t('inspector.ease')],
+          ['linear', t('inspector.linear')], ['ease', t('inspector.ease')], ['hold', t('inspector.hold')],
         ], (v) => {
           this.ease = v;
           store.edit(each(clips, (c) => {

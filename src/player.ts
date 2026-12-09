@@ -1,7 +1,7 @@
-import type { VideoSample, VideoSampleSink } from 'mediabunny';
+import { VideoSample } from 'mediabunny';
 import { playClip } from './audio';
 import { luts } from './luts';
-import { media } from './media';
+import { FrameSource, media } from './media';
 import { Clip, Sequence, audioRange, mediaFrames, seqEnd, sourceAt, stepOf, trackById, visibleClips } from './model';
 import { Renderer, composite } from './render';
 import { settings } from './settings';
@@ -12,6 +12,29 @@ const QUEUE_FRAMES = 4;
 const AUDIO_LOOKAHEAD = 1.5;
 /** Above this rate a running decode cannot keep up, so frames are fetched one by one. */
 const MAX_STREAM_STEP = 4;
+const MAX_FRAME = 10_000_000;
+/** Frames decoded in one pass, and kept at most, while the source runs backward. */
+const BACK_FRAMES = 12;
+/** Width at most of the frames kept for backward playback. */
+const BACK_WIDTH = 1280;
+
+/**
+ * A copy of a decoded frame that does not hold on to the decoder's own picture: a hardware decoder has only a
+ * few of those and stops when they are all in use.
+ */
+async function detached(sample: VideoSample): Promise<VideoSample> {
+  const frame = sample.toVideoFrame();
+  const k = Math.min(1, BACK_WIDTH / frame.displayWidth);
+  try {
+    const bitmap = await createImageBitmap(frame, {
+      resizeWidth: Math.max(2, Math.round(frame.displayWidth * k)), resizeHeight: Math.max(2, Math.round(frame.displayHeight * k)),
+    });
+    return new VideoSample(bitmap, { timestamp: sample.timestamp, duration: sample.duration, rotation: sample.rotation, flip: sample.flip });
+  } finally {
+    frame.close();
+    sample.close();
+  }
+}
 
 /** Decodes the frames of one clip: a running stream while playing, single frames while paused. */
 class VideoReader {
@@ -24,14 +47,23 @@ class VideoReader {
   private seekWant: number | null = null;
   private seekBusy = false;
   private dead = false;
+  /** Frames waiting to be shown while the source runs backward, earliest first. */
+  private back: VideoSample[] = [];
+  private backFrom = -1;
+  private backBusy = false;
+  private backToken = 0;
+  private backTime = -1;
+  /** Seconds the last backward pass took to decode. */
+  private backLead = 0;
 
-  constructor(private sink: VideoSampleSink, private onFrame: () => void) {}
+  constructor(private sink: FrameSource, private onFrame: () => void) {}
 
   get streaming(): boolean {
     return this.streamOn;
   }
 
   startStream(time: number): void {
+    this.dropBack();
     this.stopStream();
     this.streamOn = true;
     void this.pump(++this.token, Math.max(0, time));
@@ -83,6 +115,7 @@ class VideoReader {
   /** Fetches the exact frame for a source time; only the latest request is kept. */
   seek(time: number): void {
     if (this.covers(time)) return;
+    this.dropBack();
     this.seekWant = time;
     if (!this.seekBusy) void this.runSeek();
   }
@@ -109,8 +142,66 @@ class VideoReader {
     this.seekBusy = false;
   }
 
+  /**
+   * Shows the frame for a source time that keeps moving backward, at `speed` source seconds a second. A decoder
+   * only runs forward, so a short stretch before the playhead is decoded in one pass and then shown last frame
+   * first. Each pass starts where the playhead will be by the time it is done, so slow footage skips pictures
+   * instead of falling behind.
+   */
+  backward(time: number, span: number, speed: number): void {
+    if (time > this.backTime + EPS) this.dropBack();
+    this.backTime = time;
+    while (this.back.length && (!this.cur || this.cur.timestamp > time + EPS)) {
+      this.cur?.close();
+      this.cur = this.back.pop()!;
+    }
+    if (!this.backBusy && this.back.length < BACK_FRAMES / 3 && this.backFrom !== 0) void this.fillBack(this.backToken, span, speed);
+  }
+
+  private async fillBack(token: number, span: number, speed: number): Promise<void> {
+    this.backBusy = true;
+    const ahead = this.backTime - this.backLead * speed;
+    const top = this.backFrom < 0 ? this.backTime + EPS : Math.max(0, Math.min(this.backFrom, ahead));
+    const lo = Math.max(0, top - span);
+    const started = performance.now();
+    const got: VideoSample[] = [];
+    try {
+      for await (const sample of this.sink.samples(lo, top)) {
+        const last = got[got.length - 1];
+        const stop = token !== this.backToken || sample.timestamp >= top;
+        // Past the stretch, or closer to the last kept frame than the screen can show: not needed.
+        if (stop || (last && sample.timestamp - last.timestamp < span / BACK_FRAMES - EPS)) {
+          sample.close();
+          if (stop) break;
+          continue;
+        }
+        got.push(await detached(sample));
+      }
+    } catch {
+      /* the input was closed */
+    }
+    this.backBusy = false;
+    if (token !== this.backToken || this.dead) {
+      for (const sample of got) sample.close();
+      return;
+    }
+    this.backLead = (performance.now() - started) / 1000;
+    this.back.unshift(...got);
+    this.backFrom = lo;
+    this.onFrame();
+  }
+
+  private dropBack(): void {
+    this.backToken++;
+    for (const sample of this.back) sample.close();
+    this.back = [];
+    this.backFrom = -1;
+    this.backTime = -1;
+  }
+
   dispose(): void {
     this.dead = true;
+    this.dropBack();
     this.stopStream();
     this.cur?.close();
     this.cur = null;
@@ -169,9 +260,9 @@ class Player {
     if (!this.rafId) this.rafId = requestAnimationFrame(() => this.tick());
   }
 
+  /** Moves the playhead. It may sit past the last clip, where the picture is empty. */
   seek(frame: number): void {
-    const max = Math.max(seqEnd(store.seq), 0);
-    this.time = Math.min(Math.max(0, Math.round(frame)), max) / this.fps;
+    this.time = Math.min(Math.max(0, Math.round(frame)), MAX_FRAME) / this.fps;
     if (this.playing) this.restart();
     this.listeners.forEach((fn) => fn());
     this.invalidate();
@@ -210,7 +301,7 @@ class Player {
   private restart(): void {
     this.stopAudio();
     for (const r of this.readers.values()) r.stopStream();
-    const audio = this.rate === 1 ? this.audioContext() : null;
+    const audio = this.audioContext();
     const running = !!audio && audio.state === 'running';
     if (running) {
       this.clock = () => audio.currentTime;
@@ -225,7 +316,7 @@ class Player {
     } else if (audio) {
       // The audio device is still waking up: switch to it as soon as it runs.
       void audio.resume().then(() => {
-        if (this.playing && this.rate === 1 && audio.state === 'running') {
+        if (this.playing && audio.state === 'running') {
           this.time = this.now();
           this.restart();
         }
@@ -296,10 +387,15 @@ class Player {
       }
       const last = mediaFrames(item.ref, seq.fps) - 1;
       const sourceTime = (pos: number) => Math.min(Math.max(0, sourceAt(clip, pos)), last) / seq.fps;
-      if (forward && step > 0 && step <= MAX_STREAM_STEP) {
+      // Source seconds per second of playback: the clip's own speed times the shuttle speed.
+      const motion = this.playing ? step * this.rate : 0;
+      if (motion > 0 && motion <= MAX_STREAM_STEP && (forward || active)) {
         const time = sourceTime(active ? this.time * seq.fps : clip.start);
         if (!reader.streaming) reader.startStream(time);
         if (active) reader.advance(time);
+      } else if (motion < 0 && active) {
+        if (reader.streaming) reader.stopStream();
+        reader.backward(sourceTime(this.time * seq.fps), (BACK_FRAMES / seq.fps) * -motion, -motion);
       } else if (active) {
         if (reader.streaming) reader.stopStream();
         reader.seek(sourceTime(frame));
@@ -362,7 +458,8 @@ class Player {
     for (const clip of seq.clips) {
       const track = trackById(seq, clip.track);
       if (!track || track.kind !== 'audio' || track.muted) continue;
-      if (audioRange(seq, clip)[1] / seq.fps <= this.time0) continue;
+      const [first, last] = audioRange(seq, clip);
+      if (this.rate > 0 ? last / seq.fps <= this.time0 : first / seq.fps >= this.time0) continue;
       void this.playClipAudio(audio, seq, clip, token);
     }
   }
@@ -372,14 +469,17 @@ class Player {
     const sink = media.get(clip.media)?.aSink;
     if (!sink) return;
     const alive = () => token === this.audioToken;
-    const at = (timelineTime: number) => this.clock0 + (timelineTime - this.time0);
+    const rate = this.rate;
+    const at = (timelineTime: number) => this.clock0 + (timelineTime - this.time0) / rate;
     const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-    const first = audioRange(seq, clip)[0] / seq.fps;
+    const range = audioRange(seq, clip);
+    const first = range[rate > 0 ? 0 : 1] / seq.fps;
     while (alive() && at(first) - audio.currentTime > 2) await sleep(200);
     if (!alive()) return;
     try {
       await playClip({
-        ctx: audio, seq, clip, sink, from: this.time0, to: Infinity, at, alive,
+        ctx: audio, seq, clip, sink, rate, at, alive,
+        from: rate > 0 ? this.time0 : 0, to: rate > 0 ? Infinity : this.time0,
         pace: async (when) => {
           while (alive() && when - audio.currentTime > AUDIO_LOOKAHEAD) await sleep(100);
         },

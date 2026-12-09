@@ -4,8 +4,9 @@ import { Command, register } from './keys';
 import { luts } from './luts';
 import { media } from './media';
 import {
-  Clip, Project, TrackKind, addTrack, carve, clipEnd, cloneClip, editPoints, keyFrames, neighbour, newProject,
-  normalizeProject, placeMedia, placeTitle, removeClips, rippleDelete, rippleRange, setReverse, splitAt, trackById, uid,
+  Clip, Project, TrackKind, addTrack, carve, clipEnd, cloneClip, editPoints, insertGap, keyFrames, neighbour, newProject,
+  normalizeProject, placeMedia, placeTitle, removeClips, rippleDelete, rippleRange, seqEnd, setReverse, splitAt, trackById,
+  uid,
   withLinked,
 } from './model';
 import {
@@ -17,7 +18,7 @@ import { bin, inspector } from './panels';
 import { setSetting, settings } from './settings';
 import { store } from './store';
 import { timeline, toggleSnapping } from './timeline';
-import { confirmDialog, toast } from './ui';
+import { choiceDialog, toast } from './ui';
 
 const AUTOSAVE_MS = 30_000;
 let clipboard: Clip[] = [];
@@ -29,9 +30,35 @@ async function autosaveFile(): Promise<string | null> {
   return store.path ? `${store.path}.autosave` : await autosavePath();
 }
 
-async function confirmDiscard(): Promise<boolean> {
-  if (!store.dirty) return true;
-  return confirmDialog(t('confirm.unsavedTitle'), t('confirm.unsaved'), t('confirm.discard'), t('confirm.cancel'), 'trash');
+let discardQuestion: Promise<boolean> | null = null;
+
+/**
+ * Asks what to do with unsaved changes. Returns true when the project may be closed. While the question is
+ * open, asking again waits for the same answer instead of opening it a second time.
+ */
+function confirmDiscard(): Promise<boolean> {
+  if (!store.dirty) return Promise.resolve(true);
+  discardQuestion ??= (async () => {
+    try {
+      const answer = await choiceDialog(t('confirm.unsavedTitle'), t('confirm.unsaved'), [
+        { id: 'cancel', label: t('common.cancel'), icon: 'close' },
+        { id: 'discard', label: t('confirm.discard'), icon: 'trash' },
+        { id: 'save', label: t('cmd.file.save'), icon: 'save', primary: true },
+      ]);
+      return answer === 'save' ? await saveProject() : answer === 'discard';
+    } finally {
+      discardQuestion = null;
+    }
+  })();
+  return discardQuestion;
+}
+
+/** Offers an autosave left by a crash. Closing the question without an answer keeps the file for next time. */
+function askRestore(): Promise<'restore' | 'discard' | null> {
+  return choiceDialog(t('confirm.restoreTitle'), t('confirm.restore'), [
+    { id: 'discard', label: t('confirm.restoreNo'), icon: 'trash' },
+    { id: 'restore', label: t('confirm.restoreYes'), icon: 'check', primary: true },
+  ]);
 }
 
 function parseProject(text: string): Project {
@@ -51,12 +78,12 @@ async function loadProject(text: string, path: string | null, dirty = false): Pr
 export async function openProjectPath(path: string): Promise<void> {
   const backup = `${path}.autosave`;
   if (await fileExists(backup)) {
-    const restore = await confirmDialog(t('confirm.restoreTitle'), t('confirm.restore'), t('confirm.restoreYes'), t('confirm.restoreNo'));
-    if (restore) {
+    const answer = await askRestore();
+    if (answer === 'restore') {
       await loadProject(await readText(backup), path, true);
       return;
     }
-    await removeFile(backup).catch(() => {});
+    if (answer === 'discard') await removeFile(backup).catch(() => {});
   }
   await loadProject(await readText(path), path);
 }
@@ -128,9 +155,14 @@ function deleteSelection(ripple: boolean): void {
   store.edit((s) => (ripple ? rippleDelete(s, ids) : removeClips(s, ids)));
 }
 
-function splitAtPlayhead(): void {
+/** Cuts the selected clips under the playhead, or every clip under it when none of them is selected. */
+function splitAtPlayhead(all = false): void {
   const frame = player.frame;
-  store.edit((s) => splitAt(s, store.selection.size ? withLinked(s, store.selection) : s.clips.map((c) => c.id), frame));
+  store.edit((s) => {
+    const under = s.clips.filter((c) => c.start < frame && frame < clipEnd(c));
+    const picked = all ? [] : under.filter((c) => store.selection.has(c.id));
+    splitAt(s, picked.length ? withLinked(s, picked.map((c) => c.id)) : under.map((c) => c.id), frame);
+  });
 }
 
 /** Q and W: cut from the nearest edit to the playhead and close the gap. */
@@ -155,12 +187,14 @@ function copySelection(cut: boolean): void {
   if (cut) store.edit((s) => removeClips(s, ids));
 }
 
-function paste(): void {
+/** Puts the copied clips at the playhead on their own tracks, over what is there or, as an insert, in front of it. */
+function paste(insert = false): void {
   if (!clipboard.length) return;
   const frame = player.frame;
   const first = Math.min(...clipboard.map((c) => c.start));
   const relink = new Map<string, string>();
   let ids: string[] = [];
+  let end = frame;
   store.edit((s) => {
     const fresh = clipboard
       .filter((c) => trackById(s, c.track) && (c.title || media.get(c.media)))
@@ -168,12 +202,17 @@ function paste(): void {
         if (c.link && !relink.has(c.link)) relink.set(c.link, uid());
         return cloneClip(c, { id: uid(), start: c.start - first + frame, link: c.link ? relink.get(c.link)! : null });
       });
+    if (!fresh.length) return;
     const keep = new Set(fresh.map((c) => c.id));
+    end = Math.max(...fresh.map(clipEnd));
+    if (insert) insertGap(s, frame, end - frame);
     for (const c of fresh) carve(s, c.track, c.start, clipEnd(c), keep);
     s.clips.push(...fresh);
     ids = [...keep];
   });
+  if (!ids.length) return;
   store.select(ids);
+  player.seek(end);
 }
 
 function toggleLink(): void {
@@ -190,12 +229,12 @@ function toggleLink(): void {
   });
 }
 
-function addSelectedMedia(): void {
+function addSelectedMedia(insert = false): void {
   const item = bin.selected ? media.get(bin.selected) : undefined;
   if (!item || item.status !== 'ready') return;
   let ids: string[] = [];
   store.edit((s) => {
-    ids = placeMedia(s, { media: item.ref, frame: player.frame, videoTrack: 0, audioTrack: 0 });
+    ids = placeMedia(s, { media: item.ref, frame: player.frame, videoTrack: 0, audioTrack: 0, insert });
   });
   store.select(ids);
   const placed = store.seq.clips.find((c) => c.id === ids[0]);
@@ -241,10 +280,10 @@ function toggleReverse(): void {
   });
 }
 
-/** Holds the frame under the playhead for the rest of the clip. */
+/** Holds the frame under the playhead for the rest of the clip. The sound plays on. */
 function freezeFrame(): void {
   const frame = player.frame;
-  const ids = new Set(withLinked(store.seq, targets('video').map((c) => c.id)));
+  const ids = new Set(targets('video').map((c) => c.id));
   store.edit((s) => {
     for (const c of s.clips) if (ids.has(c.id) && c.start === frame && !c.title) c.freeze = true;
     for (const right of splitAt(s, ids, frame)) if (!right.title) right.freeze = true;
@@ -287,19 +326,27 @@ function step(frames: number): void {
   player.seek(player.frame + frames);
 }
 
-function mark(which: 'in' | 'out' | 'clear'): void {
+/** Sets or clears the marked range. The out point is stored as the frame after the last one in the range. */
+function mark(which: 'in' | 'out' | 'clear' | 'clearIn' | 'clearOut'): void {
   const frame = player.frame;
   store.edit((s) => {
-    if (which === 'clear') {
-      s.inPoint = s.outPoint = null;
+    if (which !== 'in' && which !== 'out') {
+      if (which !== 'clearOut') s.inPoint = null;
+      if (which !== 'clearIn') s.outPoint = null;
     } else if (which === 'in') {
       s.inPoint = frame;
       if (s.outPoint !== null && s.outPoint <= frame) s.outPoint = null;
     } else {
-      s.outPoint = frame;
-      if (s.inPoint !== null && s.inPoint >= frame) s.inPoint = null;
+      s.outPoint = frame + 1;
+      if (s.inPoint !== null && s.inPoint > frame) s.inPoint = null;
     }
   });
+}
+
+function gotoMark(which: 'in' | 'out'): void {
+  const { inPoint, outPoint } = store.seq;
+  if (which === 'in' && inPoint !== null) player.seek(inPoint);
+  if (which === 'out' && outPoint !== null) player.seek(outPoint - 1);
 }
 
 export function registerCommands(): void {
@@ -321,16 +368,19 @@ export function registerCommands(): void {
     c('edit.redo', 'edit', 'redo', 'Ctrl+Shift+KeyZ', () => store.redo()),
     c('edit.cut', 'edit', 'razor', 'Ctrl+KeyX', () => copySelection(true)),
     c('edit.copy', 'edit', 'copy', 'Ctrl+KeyC', () => copySelection(false)),
-    c('edit.paste', 'edit', 'paste', 'Ctrl+KeyV', paste),
+    c('edit.paste', 'edit', 'paste', 'Ctrl+KeyV', () => paste()),
+    c('edit.pasteInsert', 'edit', 'pasteInsert', 'Ctrl+Shift+KeyV', () => paste(true)),
     c('edit.delete', 'edit', 'trash', 'Delete', () => deleteSelection(false)),
     c('edit.rippleDelete', 'edit', 'trash', 'Shift+Delete', () => deleteSelection(true)),
     c('edit.selectAll', 'edit', 'check', 'Ctrl+KeyA', () => store.select(store.seq.clips.map((x) => x.id))),
     c('edit.deselect', 'edit', 'close', 'Ctrl+Shift+KeyA', () => store.select([])),
-    c('edit.split', 'edit', 'split', 'Ctrl+KeyK', splitAtPlayhead),
+    c('edit.split', 'edit', 'split', 'Ctrl+KeyK', () => splitAtPlayhead()),
+    c('edit.splitAll', 'edit', 'split', 'Ctrl+Shift+KeyK', () => splitAtPlayhead(true)),
     c('edit.rippleTrimPrev', 'edit', 'ripple', 'KeyQ', () => rippleTrim('prev')),
     c('edit.rippleTrimNext', 'edit', 'ripple', 'KeyW', () => rippleTrim('next')),
     c('edit.link', 'edit', 'link', 'Ctrl+KeyL', toggleLink),
-    c('clip.addToTimeline', 'edit', 'addToTimeline', 'Period', addSelectedMedia),
+    c('clip.addToTimeline', 'edit', 'addToTimeline', 'Period', () => addSelectedMedia()),
+    c('clip.insertToTimeline', 'edit', 'insert', 'Comma', () => addSelectedMedia(true)),
     c('track.addVideo', 'edit', 'plus', '', () => store.edit((s) => void addTrack(s, 'video'))),
     c('track.addAudio', 'edit', 'plus', '', () => store.edit((s) => void addTrack(s, 'audio'))),
 
@@ -347,6 +397,7 @@ export function registerCommands(): void {
     c('tool.select', 'tools', 'select', 'KeyV', () => store.setTool('select')),
     c('tool.razor', 'tools', 'razor', 'KeyC', () => store.setTool('razor')),
     c('tool.ripple', 'tools', 'ripple', 'KeyB', () => store.setTool('ripple')),
+    c('tool.roll', 'tools', 'roll', 'KeyN', () => store.setTool('roll')),
     c('tool.slip', 'tools', 'slip', 'KeyY', () => store.setTool('slip')),
 
     c('view.snap', 'view', 'snap', 'KeyS', toggleSnapping),
@@ -363,12 +414,16 @@ export function registerCommands(): void {
     c('play.jumpBack', 'playback', 'stepBack', 'Shift+ArrowLeft', () => step(-5)),
     c('play.jumpForward', 'playback', 'stepForward', 'Shift+ArrowRight', () => step(5)),
     c('play.start', 'playback', 'toStart', 'Home', () => player.seek(0)),
-    c('play.end', 'playback', 'toEnd', 'End', () => player.seek(Infinity)),
+    c('play.end', 'playback', 'toEnd', 'End', () => player.seek(seqEnd(store.seq))),
     c('play.prevEdit', 'playback', 'toStart', 'ArrowUp', () => gotoEdit(-1)),
     c('play.nextEdit', 'playback', 'toEnd', 'ArrowDown', () => gotoEdit(1)),
 
     c('mark.in', 'marks', 'stepBack', 'KeyI', () => mark('in')),
     c('mark.out', 'marks', 'stepForward', 'KeyO', () => mark('out')),
+    c('mark.gotoIn', 'marks', 'toStart', 'Shift+KeyI', () => gotoMark('in')),
+    c('mark.gotoOut', 'marks', 'toEnd', 'Shift+KeyO', () => gotoMark('out')),
+    c('mark.clearIn', 'marks', 'close', 'Ctrl+Shift+KeyI', () => mark('clearIn')),
+    c('mark.clearOut', 'marks', 'close', 'Ctrl+Shift+KeyO', () => mark('clearOut')),
     c('mark.clear', 'marks', 'close', 'Ctrl+Shift+KeyX', () => mark('clear')),
   ]);
 }
@@ -383,9 +438,9 @@ export async function restoreSession(): Promise<void> {
     }
     const backup = await autosavePath();
     if (backup && (await fileExists(backup))) {
-      const restore = await confirmDialog(t('confirm.restoreTitle'), t('confirm.restore'), t('confirm.restoreYes'), t('confirm.restoreNo'));
-      if (restore) await loadProject(await readText(backup), null, true);
-      else await removeFile(backup).catch(() => {});
+      const answer = await askRestore();
+      if (answer === 'restore') await loadProject(await readText(backup), null, true);
+      else if (answer === 'discard') await removeFile(backup).catch(() => {});
     }
   } catch (e) {
     toast(e instanceof Error ? e.message : String(e), 'error');

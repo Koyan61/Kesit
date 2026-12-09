@@ -1,0 +1,65 @@
+# Testing
+
+All of it runs against the desktop app, started with the debugging port:
+
+```
+set WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9223
+npx tauri dev
+```
+
+Dev builds expose `window.kesit`; a release build does not, so the scripts cannot run against it.
+
+## The tools
+
+- `tools/cdp.mjs`: talks to the app over the debugging port. Besides running JavaScript and taking screenshots it
+  sends real input (`Input.dispatchMouseEvent`, `Input.dispatchKeyEvent`), so a drag, a click or a shortcut goes
+  through the window the way a hand does. Other scripts import `connect()`.
+- `tools/qa-media.mjs`: makes the demanding clips in `test-media/qa` with FFmpeg: 4K 60 fps, variable frame rate,
+  first timestamp at 7 s (MKV and TS), 44.1 kHz, mono and MP3 sound, an 11-minute file, a turned portrait clip, a
+  PNG with transparency, ProRes, a numbered image sequence. Every picture carries its frame number as a strip of
+  black and white cells along the top and a flash cell on the first frame of each second; the sound has a
+  one-frame beep on that frame over a 220 Hz tone.
+- `tools/qa.mjs`: the real-input checklist (146 checks on 2026-12-09, all passing). Scenarios: `edit` (placing,
+  selecting, moving, trims, ripple, roll, insert, razor, delete, copy and paste), `keys` (transport, J/K/L, marks,
+  tools, zoom, wheel), `export` (frame numbers and beeps read back from the exported file, pitch and level with
+  speed changes), `more` (slip, snapping, scrubbing, Q/W, link, image sequence, frame-rate change, both
+  languages), `panels` (dialogs open once, shortcut settings, unsaved-changes prompt, title, transition, frame
+  hold, typing in the inspector, keyframes, fade handle, track buttons), `play` (real-time playback, sound while
+  shuttling recorded from the app's own audio output, pictures per second backward), `media` (every clip above).
+- `tools/check.mjs`: the renderer and exporter (175 checks): each effect's exported frame against the preview
+  frame and against the value it should have, sound levels, old project files, H.265 and 4K.
+- `tools/qa-native.ps1`: PowerShell helpers for what only Windows shows: it fills in the system Open and Save
+  dialogs through UI Automation, sends the window a close request, and can drag a file out of Explorer.
+
+## Notes for whoever runs them
+
+- An autosave left behind makes the app ask at start-up and holds `window.kesit` back; `qa.mjs` closes that
+  question. Back up `%APPDATA%\com.bakkal.kesit\untitled.kesit.autosave` first if it matters.
+- Editing a file under `src/` reloads the page; wait for it before starting a script.
+- `color=red` from FFmpeg decodes to (253, 23, 0) in the web view, not pure red, which is why `check.mjs`
+  measures against that.
+- FFmpeg's `-ac 1` adds the two channels at 0.707 each, so a level read from a downmix is 3 dB high. The scripts
+  read the left channel.
+- In a hidden browser pane `requestAnimationFrame` does not fire; drive `player.tick()` by hand there.
+- The `play` scenario records the sound by hooking `AudioNode.connect`; the hook is turned off again before any
+  export, which uses an offline context.
+
+## Checked by hand through the system (2026-12-09)
+
+- Save (Ctrl+S, untitled): one system dialog after three presses; the file is written, the title and the dirty
+  dot follow, later saves are silent and remove the autosave.
+- Open (Ctrl+O), Import (Ctrl+I), Load LUT and the export's save box: all through the real dialogs.
+- Export through the dialog: the file plays, 60 of 60 frames, no `.part` file left.
+- Close with unsaved changes: the prompt appears, Cancel keeps the app, Save saves and closes.
+- Crash: the app was killed once the autosave of an untitled project had been written; the next start offered the autosave and
+  Restore brought the project back, marked unsaved.
+- Start-up reopens the last project.
+
+## Not verified
+
+- A real drag from Explorer onto the window. The script's drag did not start a drop, and it was not pursued
+  because it takes over the mouse; the drop handler itself was checked by sending the app the same drop event
+  Tauri sends (the file was imported).
+- How it looks and sounds to a person. The pitch-kept sound was measured (pitch, level, timing), not listened to.
+- The direct H.265 route, the kept-H.264 case and `libx265` inside the app (unchanged since 0.2.1).
+- The installer (`nsis` bundle).

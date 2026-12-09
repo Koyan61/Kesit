@@ -1,0 +1,868 @@
+// Drives the running desktop app with real mouse and key input and measures what comes out.
+// Start the app with WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9223, make the clips with
+// "node tools/qa-media.mjs", then:
+//   node --experimental-websocket tools/qa.mjs            every scenario
+//   node --experimental-websocket tools/qa.mjs edit keys  only these
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { connect } from './cdp.mjs';
+
+const MEDIA = resolve(dirname(fileURLToPath(import.meta.url)), '../test-media/qa').split('\\').join('/');
+const OUT = `${MEDIA}/out`;
+mkdirSync(OUT, { recursive: true });
+const app = await connect();
+const { ev, click, drag, key, wheel, sleep } = app;
+
+const results = [];
+function check(name, pass, detail = '') {
+  results.push({ name, pass: !!pass });
+  console.log(`${pass ? 'PASS' : 'FAIL'}  ${name}${detail !== '' ? `  [${typeof detail === 'string' ? detail : JSON.stringify(detail)}]` : ''}`);
+}
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+await ev(`
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // A question left open at start-up (restore an autosave) holds the app back: close it.
+  for (let i = 0; i < 100 && !window.kesit; i++) {
+    document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+    await sleep(100);
+  }
+  const K = window.kesit;
+  window.__q = {
+    ids: {},
+    names: {},
+    async reset(files, o = {}) {
+      document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+      K.player.pause();
+      K.store.load({ app: 'kesit', format: 1, media: [], seq: { width: o.width ?? 1920, height: o.height ?? 1080, fps: o.fps ?? 30,
+        autoSize: !!o.autoSize,
+        tracks: [{ id: 'v1', kind: 'video', muted: false }, { id: 'v2', kind: 'video', muted: false },
+                 { id: 'a1', kind: 'audio', muted: false }, { id: 'a2', kind: 'audio', muted: false }],
+        clips: [], inPoint: null, outPoint: null } }, null);
+      await K.media.restore();
+      await K.media.importPicked(Object.entries(files).map(([name, path]) => ({ name, path })));
+      for (let i = 0; i < 1200; i++) {
+        const l = K.media.list();
+        if (l.length === Object.keys(files).length && l.every((m) => m.status === 'ready' || m.status === 'error')) break;
+        await sleep(100);
+      }
+      this.ids = {};
+      this.names = {};
+      for (const m of K.media.list()) { this.ids[m.ref.name] = m.ref.id; this.names[m.ref.id] = m.ref.name; }
+      K.store.setTool('select');
+      this.zoom(o.ppf ?? 2);
+      return K.media.list().map((m) => ({ name: m.ref.name, status: m.status, error: m.error ?? '', kind: m.ref.kind,
+        duration: m.ref.duration, width: m.ref.width, height: m.ref.height, fps: m.ref.fps, v: m.ref.hasVideo, a: m.ref.hasAudio }));
+    },
+    zoom(ppf) { K.timeline.pxPerFrame = ppf; K.timeline.scrollX = 0; K.timeline.invalidate(); },
+    /** Window position of a frame on a track; dy moves away from the middle of the row. */
+    at(frame, track, dy = 0) {
+      const r = document.querySelector('.timeline-canvas').getBoundingClientRect();
+      const seq = K.store.seq;
+      const rows = [...seq.tracks.filter((t) => t.kind === 'video').reverse(), ...seq.tracks.filter((t) => t.kind === 'audio')];
+      const row = rows.findIndex((t) => t.id === track);
+      return [r.left + frame * K.timeline.pxPerFrame - K.timeline.scrollX, track === 'ruler' ? r.top + 12 : r.top + 26 + row * 54 + 27 + dy];
+    },
+    bin(name) {
+      const el = [...document.querySelectorAll('.bin-item')].find((e) => e.querySelector('.bin-name').textContent === name);
+      const r = el.getBoundingClientRect();
+      return [r.left + r.width / 2, r.top + r.height / 2];
+    },
+    put(track, name, start, len, extra = {}) {
+      const c = K.model.makeClip({ track, media: name ? this.ids[name] : '', start, len, ...extra });
+      K.store.edit((s) => { s.clips.push(c); });
+      return c.id;
+    },
+    clips() {
+      const order = K.store.seq.tracks.map((t) => t.id);
+      return K.store.seq.clips.map((c) => ({ t: c.track, m: this.names[c.media] ?? (c.title ? 'title' : '?'), s: c.start, l: c.len, o: c.offset, id: c.id, link: c.link }))
+        .sort((p, q) => order.indexOf(p.t) - order.indexOf(q.t) || p.s - q.s);
+    },
+    /** "v1:0+360@0" for each clip, in track and time order. */
+    lay() { return this.clips().map((c) => c.t + ':' + c.s + '+' + c.l + '@' + c.o).join(' '); },
+    sel() { return this.clips().filter((c) => K.store.selection.has(c.id)).map((c) => c.t + ':' + c.s).join(' '); },
+    overlaps() {
+      const out = [];
+      const cs = K.store.seq.clips;
+      for (const a of cs) for (const b of cs) if (a.id < b.id && a.track === b.track && a.start < b.start + b.len && b.start < a.start + a.len) out.push(a.track + ':' + a.start + '/' + b.start);
+      return out;
+    },
+    /** Shows a frame and waits until every clip on screen has its picture. */
+    async show(frame) {
+      K.player.pause();
+      K.player.seek(frame);
+      const seq = K.store.seq;
+      for (let i = 0; i < 150; i++) {
+        K.player.tick();
+        await sleep(40);
+        const vis = K.model.visibleClips(seq, frame).filter((c) => K.media.get(c.media)?.vSink);
+        const ok = vis.every((c) => { const r = K.player.readers.get(c.id); return r && r.cur && !r.seekBusy && r.seekWant === null; });
+        if (ok && i > 1) break;
+      }
+      K.player.tick();
+      const c = K.player.canvas;
+      const o = document.createElement('canvas');
+      o.width = c.width; o.height = c.height;
+      const g = o.getContext('2d');
+      g.drawImage(c, 0, 0);
+      return { o, g };
+    },
+    /** Reads the frame number written along the top of the picture; x0..x1 and y give where the strip is, in 0..1. */
+    async code(frame, x0 = 0, x1 = 1, y = 1 / 54) {
+      const { o, g } = await this.show(frame);
+      const px = (i) => g.getImageData(Math.floor((x0 + ((i + 0.5) / 20) * (x1 - x0)) * o.width), Math.floor(y * o.height), 1, 1).data[0];
+      let n = 0;
+      for (let i = 0; i < 16; i++) if (px(i) > 128) n |= 1 << i;
+      return px(16) > 128 && px(17) < 128 ? n : -1;
+    },
+    async pixel(frame, fx, fy) {
+      const { o, g } = await this.show(frame);
+      return [...g.getImageData(Math.floor(fx * o.width), Math.floor(fy * o.height), 1, 1).data];
+    },
+  };
+  const quality = document.querySelector('.transport select');
+  if (quality.value !== '1') { quality.value = '1'; quality.dispatchEvent(new Event('change')); }
+  return 'ready';
+`);
+
+const q = (code) => ev(`const K = window.kesit, Q = window.__q, sleep = (ms) => new Promise((r) => setTimeout(r, ms)); ${code}`);
+const at = (frame, track, dy = 0) => q(`return Q.at(${frame}, '${track}', ${dy});`);
+const lay = () => q('return Q.lay();');
+const sel = () => q('return Q.sel();');
+const frame = () => q('return K.player.frame;');
+const file = (name) => `${MEDIA}/${name}`;
+const files = (...names) => Object.fromEntries(names.map((n) => [n, file(n)]));
+const reset = (names, o = {}) => q(`return await Q.reset(${JSON.stringify(files(...names))}, ${JSON.stringify(o)});`);
+/** Presses on one clip position and lets go on another, with real mouse events. */
+async function pull(from, to, mods = '') {
+  await drag([await at(...from), await at(...to)], mods);
+}
+async function press(frameNo, track, mods = '', dy = 0) {
+  await click(...(await at(frameNo, track, dy)), mods);
+}
+const ff = (args, opts = {}) => execFileSync('ffmpeg', ['-loglevel', 'error', '-y', ...args], { maxBuffer: 1 << 30, timeout: 300_000, ...opts });
+
+const scenarios = {
+  /** Mouse editing on the timeline: placing, selecting, moving, trimming, cutting. */
+  async edit() {
+    const status = await reset(['num1080.mp4', 'tone441.wav']);
+    check('media opens', status.every((m) => m.status === 'ready'), status.map((m) => `${m.name} ${m.status}`).join(', '));
+
+    await click(...(await q("return Q.bin('num1080.mp4');")), '', 2);
+    check('double-click in the media list adds the clip at the playhead, with its sound', await lay() === 'v1:0+360@0 a1:0+360@0', await lay());
+    check('the playhead moves to the end of the new clip', await frame() === 360, await frame());
+    check('picture and sound are linked', await q('const c = Q.clips(); return !!c[0].link && c[0].link === c[1].link;'));
+
+    await drag([await q("return Q.bin('tone441.wav');"), await at(100, 'a2')]);
+    check('dragging from the media list drops the clip where the mouse is', await lay() === 'v1:0+360@0 a1:0+360@0 a2:100+240@0', await lay());
+
+    await press(50, 'v1');
+    check('click selects the clip and its linked sound', await sel() === 'v1:0 a1:0', await sel());
+    await press(50, 'v1', 'Alt');
+    check('Alt+click selects only the clip under the mouse', await sel() === 'v1:0', await sel());
+    await press(150, 'a2', 'Shift');
+    check('Shift+click adds to the selection', await sel() === 'v1:0 a2:100', await sel());
+    await press(500, 'v2');
+    check('click on an empty spot clears the selection', await sel() === '', await sel());
+    await pull([380, 'v2'], [90, 'a2']);
+    check('dragging a box selects what it touches', await sel() === 'v1:0 a1:0 a2:100', await sel());
+    await press(500, 'v2');
+
+    await pull([50, 'v1'], [110, 'v1']);
+    check('dragging a clip moves it with its sound', await lay() === 'v1:60+360@0 a1:60+360@0 a2:100+240@0', await lay());
+    await key('Ctrl+KeyZ');
+    check('Ctrl+Z undoes the move', await lay() === 'v1:0+360@0 a1:0+360@0 a2:100+240@0', await lay());
+    await key('Ctrl+Shift+KeyZ');
+    check('Ctrl+Shift+Z redoes it', await lay() === 'v1:60+360@0 a1:60+360@0 a2:100+240@0', await lay());
+    await key('Ctrl+KeyZ');
+
+    await pull([50, 'v1'], [50, 'v2']);
+    check('dragging up moves the picture to the track above, the sound stays', await lay() === 'v1:0+360@0 a1:0+360@0 a2:100+240@0'.replace('v1:', 'v2:'), await lay());
+    await key('Ctrl+KeyZ');
+
+    await pull([359, 'v1'], [299, 'v1']);
+    check('dragging the end trims the clip and its sound', await lay() === 'v1:0+300@0 a1:0+300@0 a2:100+240@0', await lay());
+    await pull([299, 'v1'], [420, 'v1']);
+    check('a trim stops where the source ends', await lay() === 'v1:0+360@0 a1:0+360@0 a2:100+240@0', await lay());
+    await pull([1, 'v1'], [31, 'v1']);
+    check('dragging the start trims the head', await lay() === 'v1:30+330@30 a1:30+330@30 a2:100+240@0', await lay());
+
+    // A second clip right after the first, and a second sound on a2 with a 60-frame gap before it.
+    await q("Q.put('v1', 'num1080.mp4', 360, 200, { link: 'L2' }); Q.put('a1', 'num1080.mp4', 360, 200, { link: 'L2' }); Q.put('a2', 'tone441.wav', 400, 100);");
+    await pull([359, 'v1'], [329, 'v1']);
+    check('a plain trim leaves a gap and moves nothing else', await lay() === 'v1:30+300@30 v1:360+200@0 a1:30+300@30 a1:360+200@0 a2:100+240@0 a2:400+100@0', await lay());
+    await key('Ctrl+KeyZ');
+    await pull([361, 'v1'], [340, 'v1']);
+    check('a plain trim cannot run into the clip before it', await lay() === 'v1:30+330@30 v1:360+200@0 a1:30+330@30 a1:360+200@0 a2:100+240@0 a2:400+100@0', await lay());
+    await pull([359, 'v1'], [259, 'v1'], 'Ctrl');
+    check('a ripple trim never makes clips overlap', (await q('return Q.overlaps();')).length === 0, `${await lay()} overlaps ${JSON.stringify(await q('return Q.overlaps();'))}`);
+    check('a ripple trim stops when a clip on another track would collide (60 frames of room)', await lay() === 'v1:30+270@30 v1:300+200@0 a1:30+270@30 a1:300+200@0 a2:100+240@0 a2:340+100@0', await lay());
+    await key('Ctrl+KeyZ');
+    await key('KeyB');
+    check('B picks the ripple tool', await q('return K.store.tool;') === 'ripple');
+    await pull([359, 'v1'], [339, 'v1']);
+    check('ripple tool: shortening pulls later clips on every track', await lay() === 'v1:30+310@30 v1:340+200@0 a1:30+310@30 a1:340+200@0 a2:100+240@0 a2:380+100@0', await lay());
+    await pull([339, 'v1'], [359, 'v1']);
+    check('ripple tool: lengthening pushes them back', await lay() === 'v1:30+330@30 v1:360+200@0 a1:30+330@30 a1:360+200@0 a2:100+240@0 a2:400+100@0', await lay());
+    await pull([361, 'v1'], [381, 'v1']);
+    check('ripple tool on a head: the clip gets shorter and later clips close up', await lay() === 'v1:30+330@30 v1:360+180@20 a1:30+330@30 a1:360+180@20 a2:100+240@0 a2:400+100@0', await lay());
+    await key('Ctrl+KeyZ');
+    await key('KeyN');
+    await pull([359, 'v1'], [339, 'v1']);
+    check('roll tool: a roll cannot show frames the second clip does not have', await lay() === 'v1:30+330@30 v1:360+200@0 a1:30+330@30 a1:360+200@0 a2:100+240@0 a2:400+100@0', await lay());
+    await pull([361, 'v1'], [391, 'v1']);
+    check('roll tool: a roll stops where a source runs out', await lay() === 'v1:30+330@30 v1:360+200@0 a1:30+330@30 a1:360+200@0 a2:100+240@0 a2:400+100@0', await lay());
+    await q("K.store.edit((s) => { for (const c of s.clips) if (c.start === 360) c.offset = 60; });");
+    await pull([361, 'v1'], [341, 'v1']);
+    check('roll tool: rolling back shows earlier frames of the second clip', await lay() === 'v1:30+310@30 v1:340+220@40 a1:30+310@30 a1:340+220@40 a2:100+240@0 a2:400+100@0', await lay());
+    await key('KeyV');
+
+    // Insert edits.
+    await reset(['num1080.mp4', 'tone441.wav']);
+    await q("Q.put('v1', 'num1080.mp4', 0, 100, { link: 'L1' }); Q.put('a1', 'num1080.mp4', 0, 100, { link: 'L1' }); Q.put('a2', 'tone441.wav', 20, 100); K.player.seek(50);");
+    await click(...(await q("return Q.bin('tone441.wav');")));
+    await key('Comma');
+    check('comma inserts the media at the playhead and pushes everything after it', await lay() === 'v1:0+50@0 v1:290+50@50 a1:0+50@0 a1:50+240@0 a1:290+50@50 a2:20+30@0 a2:290+70@30' && (await q('return Q.overlaps();')).length === 0, await lay());
+    await key('Ctrl+KeyZ');
+    await q('K.player.seek(50);');
+    await key('Period');
+    check('period overwrites instead', await lay() === 'v1:0+100@0 a1:0+50@0 a1:50+240@0 a2:20+100@0', await lay());
+    await key('Ctrl+KeyZ');
+    await drag([await q("return Q.bin('tone441.wav');"), await at(50, 'a1')], 'Ctrl');
+    check('Ctrl+drop from the media list inserts', await lay() === 'v1:0+50@0 v1:290+50@50 a1:0+50@0 a1:50+240@0 a1:290+50@50 a2:20+30@0 a2:290+70@30', await lay());
+    await key('Ctrl+KeyZ');
+    await press(60, 'a2');
+    await key('Ctrl+KeyC');
+    await q('K.player.seek(50);');
+    await key('Ctrl+Shift+KeyV');
+    check('Ctrl+Shift+V pastes as an insert', await lay() === 'v1:0+50@0 v1:150+50@50 a1:0+50@0 a1:150+50@50 a2:20+30@0 a2:50+100@0 a2:150+70@30' && await frame() === 150, `${await lay()} at ${await frame()}`);
+
+    // Cutting.
+    await reset(['num1080.mp4', 'tone441.wav']);
+    await q("Q.put('v1', 'num1080.mp4', 0, 360, { link: 'L1' }); Q.put('a1', 'num1080.mp4', 0, 360, { link: 'L1' }); Q.put('a2', 'tone441.wav', 100, 240);");
+    await key('KeyC');
+    await press(200, 'v1');
+    check('razor cuts the clip and its sound where you click', await lay() === 'v1:0+200@0 v1:200+160@200 a1:0+200@0 a1:200+160@200 a2:100+240@0', await lay());
+    check('the two halves of a cut pair stay linked to each other', await q('const c = Q.clips(); return c[0].link === c[2].link && c[1].link === c[3].link && c[0].link !== c[1].link;'));
+    await press(150, 'v1', 'Shift');
+    check('Shift+razor cuts every track', await lay() === 'v1:0+150@0 v1:150+50@150 v1:200+160@200 a1:0+150@0 a1:150+50@150 a1:200+160@200 a2:100+50@0 a2:150+190@50', await lay());
+    await key('KeyV');
+    check('V goes back to the select tool', await q('return K.store.tool;') === 'select');
+    await press(120, 'a2');
+    await q('K.player.seek(120);');
+    await key('Ctrl+KeyK');
+    check('Ctrl+K cuts only the selected clip when it is under the playhead', await lay() === 'v1:0+150@0 v1:150+50@150 v1:200+160@200 a1:0+150@0 a1:150+50@150 a1:200+160@200 a2:100+20@0 a2:120+30@20 a2:150+190@50', await lay());
+    await key('Ctrl+KeyZ');
+    await key('Ctrl+Shift+KeyK');
+    check('Ctrl+Shift+K cuts every track whatever is selected', (await lay()).includes('v1:0+120@0 v1:120+30@120') && (await lay()).includes('a2:100+20@0'), await lay());
+    await key('Ctrl+KeyZ');
+    await q('K.player.seek(300);');
+    await key('Ctrl+KeyK');
+    check('Ctrl+K cuts every clip under the playhead when the selected one is elsewhere', await lay() === 'v1:0+150@0 v1:150+50@150 v1:200+100@200 v1:300+60@300 a1:0+150@0 a1:150+50@150 a1:200+100@200 a1:300+60@300 a2:100+50@0 a2:150+150@50 a2:300+40@200', await lay());
+
+    await press(170, 'v1');
+    await key('Delete');
+    check('Delete removes the clip and its sound and leaves the gap', await lay() === 'v1:0+150@0 v1:200+100@200 v1:300+60@300 a1:0+150@0 a1:200+100@200 a1:300+60@300 a2:100+50@0 a2:150+150@50 a2:300+40@200', await lay());
+    await key('Ctrl+KeyZ');
+    await press(170, 'v1');
+    await key('Backspace');
+    check('Backspace deletes too', await lay() === 'v1:0+150@0 v1:200+100@200 v1:300+60@300 a1:0+150@0 a1:200+100@200 a1:300+60@300 a2:100+50@0 a2:150+150@50 a2:300+40@200', await lay());
+    await key('Ctrl+KeyZ');
+    await q('K.store.edit((s) => { s.clips = s.clips.filter((c) => c.track !== "a2"); });');
+    await press(170, 'v1');
+    await key('Shift+Delete');
+    check('Shift+Delete removes the clip and closes the gap', await lay() === 'v1:0+150@0 v1:150+100@200 v1:250+60@300 a1:0+150@0 a1:150+100@200 a1:250+60@300', await lay());
+
+    // Copy and paste.
+    await press(170, 'v1');
+    await key('Ctrl+KeyC');
+    await q('K.player.seek(400);');
+    await key('Ctrl+KeyV');
+    check('paste puts the copy at the playhead on the same tracks', await lay() === 'v1:0+150@0 v1:150+100@200 v1:250+60@300 v1:400+100@200 a1:0+150@0 a1:150+100@200 a1:250+60@300 a1:400+100@200', await lay());
+    check('the pasted clips are selected and linked to each other only', await sel() === 'v1:400 a1:400' && await q('const c = Q.clips(); return c[3].link === c[7].link && c[3].link !== c[1].link;'), await sel());
+    check('the playhead moves to the end of what was pasted', await frame() === 500, await frame());
+    await q('K.player.seek(100);');
+    await key('Ctrl+KeyV');
+    check('pasting over a clip overwrites it', (await q('return Q.overlaps();')).length === 0 && (await lay()).startsWith('v1:0+100@0 v1:100+100@200 v1:200+50@250'), await lay());
+    await key('Ctrl+KeyZ');
+    await press(170, 'v1');
+    await key('Ctrl+KeyX');
+    check('Ctrl+X removes the clip and keeps it for pasting', !(await lay()).includes('v1:150+100'), await lay());
+    await key('Ctrl+KeyA');
+    check('Ctrl+A selects everything', (await sel()).split(' ').length === 6, await sel());
+    await key('Ctrl+Shift+KeyA');
+    check('Ctrl+Shift+A clears the selection', await sel() === '');
+  },
+
+  /** Keyboard transport, marks, tools and view. */
+  async keys() {
+    await reset(['num1080.mp4']);
+    await q("Q.put('v1', 'num1080.mp4', 0, 200, { link: 'L1' }); Q.put('a1', 'num1080.mp4', 0, 200, { link: 'L1' }); Q.put('v1', 'num1080.mp4', 200, 160, { offset: 200 }); K.player.seek(0);");
+    await key('ArrowRight'); await key('ArrowRight'); await key('ArrowRight');
+    check('Right steps one frame', await frame() === 3, await frame());
+    await key('Shift+ArrowRight');
+    check('Shift+Right steps five frames', await frame() === 8, await frame());
+    await key('ArrowLeft');
+    await key('Shift+ArrowLeft');
+    check('Left and Shift+Left step back', await frame() === 2, await frame());
+    await key('ArrowDown');
+    check('Down goes to the next cut', await frame() === 200, await frame());
+    await key('ArrowDown');
+    check('Down again goes to the end', await frame() === 360, await frame());
+    await key('ArrowUp');
+    check('Up goes to the previous cut', await frame() === 200, await frame());
+    await key('End');
+    check('End goes to the end', await frame() === 360, await frame());
+    await key('Home');
+    check('Home goes to the start', await frame() === 0, await frame());
+
+    await key('Space');
+    await sleep(1000);
+    const playing = await q('return [K.player.playing, K.player.rate, K.player.frame];');
+    await key('Space');
+    const stopped = await q('return [K.player.playing, K.player.frame];');
+    check('Space plays at normal speed and Space stops', playing[0] && playing[1] === 1 && playing[2] > 15 && playing[2] < 45 && !stopped[0], `${playing} then ${stopped}`);
+    await key('KeyL');
+    const r1 = await q('return K.player.rate;');
+    await key('KeyL');
+    const r2 = await q('return K.player.rate;');
+    await key('KeyL');
+    const r3 = await q('return K.player.rate;');
+    await key('KeyK');
+    check('L plays, L again speeds up, K stops', r1 === 1 && r2 === 2 && r3 === 4 && !(await q('return K.player.playing;')), `${r1} ${r2} ${r3}`);
+    await q('K.player.seek(300);');
+    await key('KeyJ');
+    await sleep(700);
+    const back = await q('return [K.player.playing, K.player.rate, K.player.frame];');
+    await key('KeyK');
+    check('J plays backward', back[0] && back[1] === -1 && back[2] < 295 && back[2] > 265, `${back}`);
+
+    await q('K.player.seek(30);');
+    await key('KeyI');
+    await q('K.player.seek(90);');
+    await key('KeyO');
+    check('I and O mark a range that includes the frame under the playhead', same(await q('return [K.store.seq.inPoint, K.store.seq.outPoint];'), [30, 91]), await q('return [K.store.seq.inPoint, K.store.seq.outPoint];'));
+    await q('K.player.seek(0);');
+    await key('Shift+KeyO');
+    const atOut = await frame();
+    await key('Shift+KeyI');
+    check('Shift+I and Shift+O go to the marks', atOut === 90 && await frame() === 30, `${atOut} ${await frame()}`);
+    await key('Ctrl+Shift+KeyX');
+    check('Ctrl+Shift+X clears the marks', same(await q('return [K.store.seq.inPoint, K.store.seq.outPoint];'), [null, null]));
+
+    const tools = [];
+    for (const k of ['KeyC', 'KeyB', 'KeyN', 'KeyY', 'KeyV']) { await key(k); tools.push(await q('return K.store.tool;')); }
+    check('C, B, N, Y and V pick razor, ripple, roll, slip and select', same(tools, ['razor', 'ripple', 'roll', 'slip', 'select']), tools.join(' '));
+    const snap0 = await q('return JSON.parse(localStorage.getItem("kesit.settings")).snapping;');
+    await key('KeyS');
+    const snap1 = await q('return JSON.parse(localStorage.getItem("kesit.settings")).snapping;');
+    await key('KeyS');
+    check('S turns snapping off and on', snap0 !== snap1 && await q('return JSON.parse(localStorage.getItem("kesit.settings")).snapping;') === snap0);
+
+    await q('Q.zoom(2); K.player.seek(100);');
+    await key('Equal');
+    const zin = await q('return [K.timeline.pxPerFrame, K.timeline.scrollX];');
+    await key('Minus'); await key('Minus');
+    const zout = await q('return K.timeline.pxPerFrame;');
+    await key('Backslash');
+    const fit = await q('return [K.timeline.pxPerFrame, K.timeline.scrollX, document.querySelector(".timeline-canvas").clientWidth];');
+    check('= zooms in, - zooms out, \\ fits the whole sequence', zin[0] > 2 && zout < 2 && fit[0] * 360 < fit[2] && fit[0] * 360 > fit[2] * 0.5 && fit[1] === 0, `${zin} ${zout} ${fit}`);
+    await q('Q.zoom(8); K.timeline.scrollX = 400; K.player.seek(100);');
+    await key('Equal');
+    const kept = await q('return (100 * K.timeline.pxPerFrame - K.timeline.scrollX);');
+    check('keyboard zoom keeps the playhead in place', Math.abs(kept - 400) < 2, kept);
+    await q('Q.zoom(2);');
+    const p = await at(200, 'v1');
+    await wheel(p[0], p[1], 120);
+    const sx = await q('return K.timeline.scrollX;');
+    const under = `(${p[0]} - document.querySelector('.timeline-canvas').getBoundingClientRect().left + K.timeline.scrollX) / K.timeline.pxPerFrame`;
+    const before = await q(`return ${under};`);
+    await wheel(p[0], p[1], -120, 'Ctrl');
+    const zw = await q(`return [K.timeline.pxPerFrame, ${under}];`);
+    await wheel(p[0], p[1], 120, 'Alt');
+    const za = await q('return K.timeline.pxPerFrame;');
+    check('the wheel scrolls along the timeline; Ctrl+wheel and Alt+wheel zoom at the mouse', sx === 120 && zw[0] > 2 && Math.abs(zw[1] - before) < 0.5 && za < zw[0], `${sx} ${zw} ${before} ${za}`);
+  },
+};
+
+/** The frame number written in every frame of a video file, and whether its flash cell is lit. */
+function codesOf(path) {
+  const raw = ff(['-i', path, '-vf', 'crop=iw:ih/27:0:0,scale=20:1:flags=area,format=gray', '-f', 'rawvideo', '-']);
+  const out = [];
+  for (let f = 0; f * 20 < raw.length; f++) {
+    const px = (i) => raw[f * 20 + i];
+    let n = 0;
+    for (let i = 0; i < 16; i++) if (px(i) > 128) n |= 1 << i;
+    out.push({ n: px(16) > 128 && px(17) < 128 ? n : -1, flash: px(18) > 128 });
+  }
+  return out;
+}
+const SR = 48000;
+function audioOf(path) {
+  const raw = ff(['-i', path, '-af', 'pan=mono|c0=c0', '-ar', String(SR), '-f', 'f32le', '-']);
+  return new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4);
+}
+/** Amplitude of one frequency in a window. */
+function tone(a, f, t0, t1) {
+  let re = 0, im = 0;
+  const i0 = Math.max(0, Math.round(t0 * SR)), i1 = Math.min(a.length, Math.round(t1 * SR));
+  for (let i = i0; i < i1; i++) { re += a[i] * Math.cos((2 * Math.PI * f * i) / SR); im += a[i] * Math.sin((2 * Math.PI * f * i) / SR); }
+  return (2 * Math.hypot(re, im)) / Math.max(1, i1 - i0);
+}
+/** Times at which a burst of one frequency starts. */
+function onsets(a, f = 1000, floor = 0.12) {
+  const out = [];
+  const win = 0.004;
+  let on = false;
+  for (let t = 0; t + win < a.length / SR; t += 0.001) {
+    const loud = tone(a, f, t, t + win) > floor;
+    // A burst that is stretched can dip in the middle: starts closer than 80 ms count once.
+    if (loud && !on && t + win / 2 - (out[out.length - 1] ?? -1) > 0.08) out.push(Math.round((t + win / 2) * 1000) / 1000);
+    on = loud;
+  }
+  return out;
+}
+/** The strongest frequency between two bounds, by a coarse scan. */
+function peak(a, t0, t1, lo, hi, stepHz = 2) {
+  let best = 0, at = 0;
+  for (let f = lo; f <= hi; f += stepHz) { const v = tone(a, f, t0, t1); if (v > best) { best = v; at = f; } }
+  return at;
+}
+/** Mean level of one frequency, measured in short windows so a slow phase drift does not hide it. */
+function level(a, f, t0, t1) {
+  let sum = 0, n = 0;
+  for (let t = t0; t + 0.1 <= t1 + 1e-9; t += 0.1) { sum += tone(a, f, t, t + 0.1); n++; }
+  return sum / n;
+}
+function probe(path) {
+  const data = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-count_frames', '-show_entries',
+    'stream=codec_type,codec_name,width,height,nb_read_frames,avg_frame_rate,sample_rate,channels,start_time,duration:format=duration,bit_rate', '-of', 'json', path]).toString());
+  return { video: data.streams.find((x) => x.codec_type === 'video'), audio: data.streams.find((x) => x.codec_type === 'audio'), seconds: Number(data.format.duration), mbps: Number(data.format.bit_rate) / 1e6 };
+}
+async function exportTo(name, o = {}) {
+  const path = `${OUT}/${name}.mp4`;
+  const info = await q(`
+    const seq = structuredClone(K.store.seq);
+    const t0 = performance.now();
+    const res = await K.exportVideo(seq, { path: ${JSON.stringify(path)}, width: ${o.width ?? 'seq.width'}, height: ${o.height ?? 'seq.height'}, bitrate: ${o.bitrate ?? 12e6},
+      codec: 'avc', from: ${o.from ?? 0}, to: ${o.to ?? 'K.model.seqEnd(seq)'} }, () => {}, () => false);
+    return { res, ms: Math.round(performance.now() - t0) };`);
+  return { path, ...info };
+}
+const runs = (codes) => {
+  // "100-159 30-89" for a list of frame numbers that count up in stretches.
+  const out = [];
+  let a = codes[0], p = codes[0];
+  for (const c of codes.slice(1)) { if (c !== p + 1) { out.push(`${a}-${p}`); a = c; } p = c; }
+  out.push(`${a}-${p}`);
+  return out.join(' ');
+};
+
+Object.assign(scenarios, {
+  /** Exports measured against the numbers in the picture and the beeps in the sound. */
+  async export() {
+    await reset(['num1080.mp4']);
+    const pair = (start, len, offset, link) => `Q.put('v1', 'num1080.mp4', ${start}, ${len}, { offset: ${offset}, link: '${link}' }); Q.put('a1', 'num1080.mp4', ${start}, ${len}, { offset: ${offset}, link: '${link}' });`;
+    await q(pair(0, 60, 100, 'A') + pair(60, 60, 30, 'B') + pair(120, 30, 300, 'C'));
+    const r = await exportTo('cuts');
+    const codes = codesOf(r.path);
+    check('export: every frame of every cut is the right source frame', runs(codes.map((c) => c.n)) === '100-159 30-89 300-329', runs(codes.map((c) => c.n)));
+    const p = probe(r.path);
+    check('export: 150 frames at 30 fps, 5 seconds, 1920x1080 H.264', Number(p.video.nb_read_frames) === 150 && p.video.avg_frame_rate === '30/1' && Math.abs(p.seconds - 5) < 0.05 && p.video.width === 1920 && p.video.codec_name === 'h264', `${p.video.nb_read_frames} frames ${p.video.avg_frame_rate} ${p.seconds}s ${p.video.width}x${p.video.height} ${p.video.codec_name}`);
+    check('export: sound is 48 kHz stereo AAC and as long as the picture', p.audio.codec_name === 'aac' && p.audio.sample_rate === '48000' && p.audio.channels === 2 && Math.abs(Number(p.audio.duration) - 5) < 0.05, `${p.audio.codec_name} ${p.audio.sample_rate} ${p.audio.channels}ch ${p.audio.duration}s start ${p.audio.start_time}`);
+    const a = audioOf(r.path);
+    const flashes = codes.map((c, i) => (c.flash ? i / 30 : -1)).filter((t) => t >= 0);
+    const beeps = onsets(a);
+    const worst = Math.max(...flashes.map((t, i) => Math.abs((beeps[i] ?? 99) - t)));
+    check('export: each beep is within one frame of its flash', flashes.length === 5 && beeps.length === 5 && worst < 1 / 30, `flashes ${flashes.map((t) => t.toFixed(3))} beeps ${beeps} worst ${(worst * 1000).toFixed(1)} ms`);
+    const lvl = level(a, 220, 0.3, 0.6);
+    check('export: the level of the sound is unchanged', Math.abs(lvl - 0.1) < 0.012, lvl.toFixed(4));
+
+    await q('K.store.edit((s) => { s.inPoint = 45; s.outPoint = 76; });');
+    const m = await exportTo('marks', { from: 45, to: 76 });
+    const mc = codesOf(m.path).map((c) => c.n);
+    check('export: a marked range exports exactly its frames', runs(mc) === '145-159 30-45', runs(mc));
+
+    // Speed: the picture skips or repeats frames, the sound keeps its pitch or not.
+    await reset(['num1080.mp4']);
+    await q("Q.put('v1', 'num1080.mp4', 0, 60, { offset: 0, speed: 200, link: 'A' }); Q.put('a1', 'num1080.mp4', 0, 60, { offset: 0, speed: 200, link: 'A' });" +
+      "Q.put('v1', 'num1080.mp4', 60, 120, { offset: 120, speed: 50, link: 'B' }); Q.put('a1', 'num1080.mp4', 60, 120, { offset: 120, speed: 50, link: 'B' });" +
+      "Q.put('v1', 'num1080.mp4', 180, 60, { offset: 299, reverse: true, link: 'C' }); Q.put('a1', 'num1080.mp4', 180, 60, { offset: 299, reverse: true, link: 'C' });");
+    const s = await exportTo('speed');
+    const sc = codesOf(s.path).map((c) => c.n);
+    const want = [...Array(60).keys()].map((i) => i * 2).concat([...Array(120).keys()].map((i) => 120 + Math.floor(i / 2)), [...Array(60).keys()].map((i) => 299 - i));
+    check('export: 200%, 50% and reverse show the right source frames', same(sc, want), `${sc.slice(0, 4)} … ${sc.slice(58, 64)} … ${sc.slice(178, 184)}`);
+    const sa = audioOf(s.path);
+    const f200 = peak(sa, 0.3, 1.7, 150, 500), f50 = peak(sa, 2.5, 5.5, 80, 500), fRev = peak(sa, 6.3, 7.7, 150, 500);
+    check('export: the pitch stays at 220 Hz at 200% and 50% when "Keep pitch" is on', Math.abs(f200 - 220) <= 4 && Math.abs(f50 - 220) <= 4 && Math.abs(fRev - 220) <= 4, `${f200} ${f50} ${fRev}`);
+    const sb = onsets(sa);
+    // Source beeps at 0, 1 s (200%: timeline 0, 0.5, 1, 1.5), 4, 5 s (50%: 2, 4), then the reversed second 9 to 8.
+    const wantBeeps = [0, 0.5, 1, 1.5, 2, 4];
+    const off = Math.max(...wantBeeps.map((t, i) => Math.abs((sb[i] ?? 99) - t)));
+    check('export: with the pitch kept, beeps still land within one frame of where the speed puts them', off < 1 / 30, `${sb} worst ${(off * 1000).toFixed(1)} ms`);
+    const l200 = level(sa, 220, 0.1, 0.4), l50 = level(sa, 220, 2.5, 3.5);
+    check('export: with the pitch kept, the level is unchanged', Math.abs(l200 - 0.1) < 0.02 && Math.abs(l50 - 0.1) < 0.02, `${l200.toFixed(3)} ${l50.toFixed(3)}`);
+    await q('K.store.edit((s) => { for (const c of s.clips) c.keepPitch = false; });');
+    const s2 = await exportTo('speed-pitch');
+    const sa2 = audioOf(s2.path);
+    const g200 = peak(sa2, 0.3, 1.7, 150, 500), g50 = peak(sa2, 2.5, 5.5, 80, 500);
+    check('export: with "Keep pitch" off the pitch follows the speed (440 Hz and 110 Hz)', Math.abs(g200 - 440) <= 4 && Math.abs(g50 - 110) <= 4, `${g200} ${g50}`);
+  },
+
+  /** Slip, snapping, scrubbing, trims to the playhead, links, sequences, project settings, languages. */
+  async more() {
+    await reset(['num1080.mp4', 'tone441.wav'], { ppf: 4 });
+    const two = "Q.put('v1', 'num1080.mp4', 0, 100, { offset: 100, link: 'A' }); Q.put('a1', 'num1080.mp4', 0, 100, { offset: 100, link: 'A' });" +
+      "Q.put('v1', 'num1080.mp4', 100, 100, { link: 'B' }); Q.put('a1', 'num1080.mp4', 100, 100, { link: 'B' });";
+    await q(two);
+    await key('KeyY');
+    await pull([50, 'v1'], [70, 'v1']);
+    check('slip: dragging right shows earlier frames, the clip stays where it is', await lay() === 'v1:0+100@80 v1:100+100@0 a1:0+100@80 a1:100+100@0', await lay());
+    await pull([50, 'v1'], [300, 'v1']);
+    check('slip stops at the start of the source', await lay() === 'v1:0+100@0 v1:100+100@0 a1:0+100@0 a1:100+100@0', await lay());
+    await key('KeyV');
+    await key('Ctrl+KeyZ'); await key('Ctrl+KeyZ');
+
+    await q('K.player.seek(250);');
+    await pull([150, 'v1'], [198, 'v1']);
+    check('a moved clip snaps to the playhead', (await lay()).includes('v1:150+100@0'), await lay());
+    await key('Ctrl+KeyZ');
+    await key('KeyS');
+    await pull([150, 'v1'], [198, 'v1']);
+    check('with snapping off it lands where it is dropped', (await lay()).includes('v1:148+100@0'), await lay());
+    await key('KeyS');
+    await key('Ctrl+KeyZ');
+    await pull([150, 'v1'], [80, 'v1']);
+    check('dropping a clip on another overwrites what is under it', await lay() === 'v1:0+30@100 v1:30+100@0 a1:0+30@100 a1:30+100@0' && (await q('return Q.overlaps();')).length === 0, await lay());
+    await key('Ctrl+KeyZ');
+
+    await pull([20, 'ruler'], [60, 'ruler']);
+    const scrub = await frame();
+    await pull([20, 'ruler'], [101, 'ruler'], 'Shift');
+    check('dragging in the ruler moves the playhead; with Shift it snaps to cuts', scrub === 60 && await frame() === 100, `${scrub} ${await frame()}`);
+
+    await q('K.player.seek(30);');
+    await key('KeyQ');
+    check('Q trims from the start of the clip to the playhead and closes the gap', await lay() === 'v1:0+70@130 v1:70+100@0 a1:0+70@130 a1:70+100@0' && await frame() === 0, `${await lay()} at ${await frame()}`);
+    await q('K.player.seek(50);');
+    await key('KeyW');
+    check('W trims from the playhead to the end of the clip and closes the gap', await lay() === 'v1:0+50@130 v1:50+100@0 a1:0+50@130 a1:50+100@0', await lay());
+
+    await press(20, 'v1');
+    await key('Ctrl+KeyL');
+    await press(20, 'v1');
+    const alone = await sel();
+    await press(20, 'a1', 'Shift');
+    await key('Ctrl+KeyL');
+    await press(300, 'v2');
+    await press(20, 'v1');
+    check('Ctrl+L unlinks picture and sound, and links them again', alone === 'v1:0' && await sel() === 'v1:0 a1:0', `${alone} / ${await sel()}`);
+
+    const tracks = await q('return K.store.seq.tracks.length;');
+    await click(...(await q("const b = [...document.querySelectorAll('.timeline-toolbar .btn')].find((e) => e.textContent === 'Video track'); const r = b.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2];")));
+    check('the Video track button adds a track', await q('return K.store.seq.tracks.length;') === tracks + 1);
+
+    // A numbered image sequence.
+    await q(`K.store.load(K.model.newProject(), null); await K.media.restore(); await K.media.importSequence(${JSON.stringify(file('seq/shot.0001.png'))}, 30);
+      for (let i = 0; i < 300 && K.media.list()[0]?.status !== 'ready' && K.media.list()[0]?.status !== 'error'; i++) await sleep(100);`);
+    const seqInfo = await q("const m = K.media.list()[0]; Q.ids[m.ref.name] = m.ref.id; Q.names[m.ref.id] = m.ref.name; return [m.status, m.error ?? '', m.ref.duration, m.ref.width, m.ref.fps];");
+    check('an image sequence becomes one two-second clip', seqInfo[0] === 'ready' && Math.abs(seqInfo[2] - 2) < 0.05 && seqInfo[3] === 1280 && seqInfo[4] === 30, seqInfo);
+    await q("K.bin = null; const m = K.media.list()[0]; K.store.edit((s) => { K.model.placeMedia(s, { media: m.ref, frame: 0, videoTrack: 0, audioTrack: 0 }); });");
+    const sq = [await q('return await Q.code(0);'), await q('return await Q.code(10);'), await q('return await Q.code(59);')];
+    check('the sequence sets the frame size and shows its frames in order', same(sq, [0, 10, 59]) && same(await q('return [K.store.seq.width, K.store.seq.height, K.store.seq.fps];'), [1280, 720, 30]), sq);
+
+    // Project settings: a new frame rate keeps clips at the same time.
+    await q("K.run('app.projectSettings'); await sleep(200); const sel = document.querySelector('dialog[open] select'); sel.value = '60'; sel.dispatchEvent(new Event('change'));");
+    await click(...(await q("const b = [...document.querySelectorAll('dialog[open] footer button')].find((e) => e.textContent === 'Apply'); const r = b.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2];")));
+    const rate = await q("const c = K.store.seq.clips[0]; return [K.store.seq.fps, c.start, c.len];");
+    check('changing the frame rate keeps the clip two seconds long', same(rate, [60, 0, 120]), rate);
+    const at60 = [await q('return await Q.code(0);'), await q('return await Q.code(21);'), await q('return await Q.code(119);')];
+    check('at 60 fps each source frame is shown twice', same(at60, [0, 10, 59]), at60);
+
+    // Both languages name every command, and the theme switches.
+    const named = async (lang) => q(`const cur = JSON.parse(localStorage.getItem('kesit.settings'));
+      const sel = () => [...document.querySelectorAll('dialog[open] select')].find((x) => [...x.options].some((o) => o.value === 'tr'));
+      K.run('app.settings'); await sleep(200);
+      if (sel().value !== '${lang}') { sel().value = '${lang}'; sel().dispatchEvent(new Event('change')); await sleep(300); }
+      const names = [...document.querySelectorAll('dialog[open] .key-name')].map((e) => e.textContent);
+      const all = [...document.querySelectorAll('button, h2, h3, h4, label > span, summary span')].map((e) => e.textContent.trim());
+      document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+      return { count: names.length, raw: [...names, ...all].filter((x) => /^[a-z]+\.[A-Za-z.]+$/.test(x)), razor: names.find((x) => x === 'Jilet' || x === 'Razor') };`);
+    const tr = await named('tr');
+    const en = await named('en');
+    check('every command has a Turkish and an English name', tr.count === en.count && tr.count > 60 && !tr.raw.length && !en.raw.length && tr.razor === 'Jilet' && en.razor === 'Razor', `${tr.count} ${en.count} ${JSON.stringify(tr.raw)} ${JSON.stringify(en.raw)}`);
+  },
+
+  /** Dialogs, prompts, shortcut settings and the inspector, with real clicks and keys. */
+  async panels() {
+    await reset(['num1080.mp4']);
+    await q("Q.put('v1', 'num1080.mp4', 0, 200, { link: 'A' }); Q.put('a1', 'num1080.mp4', 0, 200, { link: 'A' }); K.player.seek(0);");
+    const dialogs = () => q("return [...document.querySelectorAll('dialog[open]')].map((d) => d.querySelector('h2').textContent);");
+    const buttons = () => q("return [...document.querySelectorAll('dialog[open] footer button')].map((b) => b.textContent);");
+    const clickEl = async (selector, text) => {
+      const p = await q(`const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => ${text ? `e.textContent.trim() === ${JSON.stringify(text)}` : 'true'});
+        if (!el) return null; el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2];`);
+      if (!p) throw new Error(`nothing to click: ${selector} ${text ?? ''}`);
+      await click(...p);
+    };
+
+    for (let i = 0; i < 3; i++) await key('Ctrl+KeyM');
+    check('Ctrl+M three times opens one export dialog', same(await dialogs(), ['Export video']), await dialogs());
+    await key('Escape');
+    check('Esc closes it', (await dialogs()).length === 0);
+    for (let i = 0; i < 3; i++) await key('Ctrl+Comma');
+    check('Ctrl+, three times opens one settings dialog', same(await dialogs(), ['Settings']), await dialogs());
+
+    // Rebinding: ask for two keys in a row, only the second one waits; a key in use asks before it moves.
+    await clickEl('[data-command="tool.slip"]');
+    await clickEl('[data-command="tool.razor"]');
+    const waiting = await q("return [...document.querySelectorAll('.key-row .btn.active')].length;");
+    await key('KeyG');
+    const bound = await q("return JSON.parse(localStorage.getItem('kesit.settings')).keys;");
+    check('only one shortcut waits for a key, and it takes the key pressed', waiting === 1 && same(bound, { 'tool.razor': 'KeyG' }), `${waiting} waiting, ${JSON.stringify(bound)}`);
+    await clickEl('[data-command="tool.slip"]');
+    await key('KeyV');
+    check('a key that is in use asks before moving', same(await dialogs(), ['Settings', 'Shortcut in use']), await dialogs());
+    await clickEl('dialog[open] footer button', 'Move');
+    const moved = await q("return JSON.parse(localStorage.getItem('kesit.settings')).keys;");
+    check('moving it frees the other command', moved['tool.slip'] === 'KeyV' && moved['tool.select'] === '', JSON.stringify(moved));
+    await clickEl('[data-command="tool.slip"]');
+    await key('Escape');
+    check('Esc while a shortcut waits cancels the change and keeps the dialog', same(await dialogs(), ['Settings']) && (await q("return JSON.parse(localStorage.getItem('kesit.settings')).keys;"))['tool.slip'] === 'KeyV');
+    await clickEl('dialog[open] footer button', 'Reset all shortcuts');
+    check('Reset all puts every key back', same(await q("return JSON.parse(localStorage.getItem('kesit.settings')).keys;"), {}));
+    await clickEl('dialog[open] footer button', 'Done');
+    await q("for (let i = 0; i < 3; i++) K.run('app.about'); await sleep(400);");
+    check('About three times opens one dialog', (await dialogs()).length === 1 && (await dialogs())[0] === 'About', await dialogs());
+    const about = await q("return document.querySelector('dialog[open] h3').textContent;");
+    check('About shows the version', /^Kesit \d+\.\d+\.\d+$/.test(about), about);
+    await key('Escape');
+    for (let i = 0; i < 3; i++) await clickEl('.topbar .btn', 'Menu');
+    check('the menu opens once', await q("return document.querySelectorAll('.menu').length;") <= 1);
+    await key('Escape');
+
+    // Unsaved changes.
+    for (let i = 0; i < 3; i++) await key('Ctrl+KeyN');
+    check('New project with unsaved changes asks once, with Save, Don\'t save and Cancel', same(await dialogs(), ['Unsaved changes']) && same(await buttons(), ['Cancel', "Don't save", 'Save']), `${await dialogs()} ${await buttons()}`);
+    await clickEl('dialog[open] footer button', 'Cancel');
+    check('Cancel keeps the project', await lay() === 'v1:0+200@0 a1:0+200@0');
+    await key('Ctrl+KeyN');
+    await key('Escape');
+    check('Esc keeps the project too', await lay() === 'v1:0+200@0 a1:0+200@0' && (await dialogs()).length === 0);
+    await key('Ctrl+KeyN');
+    await clickEl('dialog[open] footer button', "Don't save");
+    await sleep(300);
+    check('Don\'t save starts a new project', await lay() === '' && !(await q('return K.store.dirty;')));
+
+    // Commands on clips.
+    await reset(['num1080.mp4']);
+    await q("Q.put('v1', 'num1080.mp4', 0, 200, { link: 'A' }); Q.put('a1', 'num1080.mp4', 0, 200, { link: 'A' }); Q.put('v1', 'num1080.mp4', 200, 100, { offset: 200 }); K.player.seek(60);");
+    await key('Ctrl+KeyT');
+    const title = await q("const c = K.store.seq.clips.find((x) => x.title); return c && [c.track, c.start, c.len, K.store.selection.has(c.id)];");
+    check('Ctrl+T adds a five-second title above the footage and selects it', same(title, ['v2', 60, 150, true]), title);
+    await press(190, 'v1');
+    await q('K.player.seek(195);');
+    await key('Ctrl+KeyD');
+    const tr = await q("const c = K.store.seq.clips.find((x) => x.track === 'v1' && x.start === 200); return c.transIn;");
+    check('Ctrl+D puts a one-second cross dissolve on the nearest cut', same(tr, { kind: 'dissolve', len: 30 }), tr);
+    await q('K.store.select([]); K.player.seek(100);');
+    await key('Ctrl+Shift+KeyF');
+    const fr = await q("return Q.clips().filter((c) => c.t !== 'v2').map((c) => c.t + ':' + c.s + '+' + c.l + (K.model.clipById(K.store.seq, c.id).freeze ? '*' : '')).join(' ');");
+    check('Ctrl+Shift+F holds the picture from the playhead on and leaves the sound playing', fr === 'v1:0+100 v1:100+100* v1:200+100 a1:0+200', fr);
+    const held = [await q('return await Q.code(100);'), await q('return await Q.code(150);'), await q('return await Q.code(99);')];
+    check('the held frame is the one under the playhead', same(held, [100, 100, 99]), held);
+
+    // Inspector with real typing.
+    await press(50, 'v1');
+    const field = async (k) => q(`const el = document.querySelector('.inspector [data-k="${k}"]'); el.closest('details').open = true; el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2];`);
+    const before = await q('return K.store.undoStack.length;');
+    await click(...(await field('scale')), '', 3);
+    await app.type('50');
+    const liveScale = await q("return K.store.seq.clips.find((c) => c.track === 'v1' && c.start === 0).scale;");
+    await key('Enter');
+    const after = await q("return [K.store.seq.clips.find((c) => c.track === 'v1' && c.start === 0).scale, K.store.undoStack.length];");
+    check('typing a scale shows it at once and makes one undo step', liveScale === 50 && after[0] === 50 && after[1] === before + 1, `${liveScale} ${after} from ${before}`);
+    await key('Escape');
+    await key('Ctrl+KeyZ');
+    check('Ctrl+Z after leaving the field undoes it', await q("return K.store.seq.clips.find((c) => c.track === 'v1' && c.start === 0).scale;") === 100);
+
+    // Keyframes: two keys on opacity, hold between them.
+    await q('K.player.seek(10);');
+    await clickEl('.inspector .with-extra:has([data-k="opacity"]) .key-btn');
+    await q('K.player.seek(40);');
+    await click(...(await field('opacity')), '', 3);
+    await app.type('0');
+    await key('Enter');
+    await key('Escape');
+    const keys = await q("return K.store.seq.clips.find((c) => c.track === 'v1' && c.start === 0).keys.opacity.map((k) => [k.f, k.v, k.ease]);");
+    check('the diamond adds a key, and a new value at another frame adds a second one', same(keys, [[10, 100, 'linear'], [40, 0, 'linear']]), keys);
+    const mid = await q("const c = K.store.seq.clips.find((c) => c.track === 'v1' && c.start === 0); return K.model.valueAt(c, 'opacity', 25);");
+    await q('K.player.seek(10);');
+    await q("const sel = [...document.querySelectorAll('.inspector select')].find((s) => [...s.options].some((o) => o.value === 'hold')); sel.closest('details').open = true; sel.value = 'hold'; sel.dispatchEvent(new Event('change'));");
+    const holdMid = await q("const c = K.store.seq.clips.find((c) => c.track === 'v1' && c.start === 0); return [K.model.valueAt(c, 'opacity', 39), K.model.valueAt(c, 'opacity', 40)];");
+    check('linear moves evenly between keys; hold keeps the value until the next key', mid === 50 && same(holdMid, [100, 0]), `${mid} ${holdMid}`);
+    await key('Alt+ArrowRight');
+    const k1 = await frame();
+    await key('Alt+ArrowLeft');
+    check('Alt+Right and Alt+Left jump between keyframes', k1 === 40 && await frame() === 10, `${k1} ${await frame()}`);
+
+    // Fade handle and track buttons, by mouse.
+    await q('Q.zoom(4);');
+    const a1 = await at(0, 'a1');
+    await drag([[a1[0] + 1, a1[1] - 27 + 3 + 6], [a1[0] + 1 + 80, a1[1] - 27 + 3 + 6]]);
+    check('dragging the dot at the top corner of a sound clip sets its fade in', await q("return K.store.seq.clips.find((c) => c.track === 'a1').fadeIn;") === 20, await q("return K.store.seq.clips.find((c) => c.track === 'a1').fadeIn;"));
+    await clickEl('.track-header .btn', 'A1');
+    await clickEl('.track-header .btn', 'V1');
+    check('the track buttons mute a sound track and hide a video track', same(await q("return K.store.seq.tracks.filter((t) => t.muted).map((t) => t.id);"), ['v1', 'a1']));
+    const hidden = await q('return await Q.pixel(20, 0.5, 0.5);');
+    check('a hidden track is not drawn', hidden[0] < 5 && hidden[1] < 5 && hidden[2] < 5, hidden);
+  },
+
+  /** Live playback: speed, sound while shuttling, how many pictures a second reach the screen. */
+  async play() {
+    await reset(['num1080.mp4', 'uhd60.mp4']);
+    await q("Q.put('v1', 'num1080.mp4', 0, 360, { link: 'A' }); Q.put('a1', 'num1080.mp4', 0, 360, { link: 'A' }); K.player.seek(0);");
+    // Whatever the player sends to the speakers is also recorded.
+    await q(`
+      if (!window.__tap) {
+        const connect = AudioNode.prototype.connect;
+        AudioNode.prototype.connect = function (dest, ...rest) {
+          const tap = window.__tap;
+          if (tap && tap.on && this.context instanceof AudioContext && dest === this.context.destination) {
+            if (!tap.node || tap.ctx !== this.context) { tap.ctx = this.context; tap.node = this.context.createMediaStreamDestination(); }
+            connect.call(this, tap.node);
+          }
+          return connect.call(this, dest, ...rest);
+        };
+        window.__tap = { ctx: null, node: null, on: true };
+      }
+      window.__tap.on = true;
+      Q.record = async (ms) => {
+        const rec = new MediaRecorder(window.__tap.node.stream);
+        const parts = [];
+        rec.ondataavailable = (e) => parts.push(e.data);
+        rec.start();
+        await sleep(ms);
+        await new Promise((r) => { rec.onstop = r; rec.stop(); });
+        const bytes = new Uint8Array(await new Blob(parts).arrayBuffer());
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+        return btoa(bin);
+      };
+      /** Plays for a while and counts playhead frames passed and different pictures shown. */
+      Q.watch = async (ms) => {
+        const seen = new Set();
+        const f0 = K.player.frame, t0 = performance.now();
+        while (performance.now() - t0 < ms) {
+          for (const r of K.player.readers.values()) if (r.cur) seen.add(r.cur.timestamp);
+          await new Promise((r) => requestAnimationFrame(r));
+        }
+        return { frames: Math.abs(K.player.frame - f0), shown: seen.size, seconds: (performance.now() - t0) / 1000 };
+      };`);
+    const heard = async (name, keysDown, from, ms, beepHz = 1000) => {
+      await q(`K.player.pause(); K.player.seek(${from});`);
+      for (const k of keysDown) await key(k);
+      await sleep(400);
+      const [b64, w] = await Promise.all([q(`return await Q.record(${ms});`), q(`return await Q.watch(${ms});`)]);
+      const nodes = await q('return K.player.audioNodes.size;');
+      await key('KeyK');
+      const path = `${OUT}/live-${name}.webm`;
+      writeFileSync(path, Buffer.from(b64, 'base64'));
+      const a = audioOf(path);
+      const beeps = onsets(a, beepHz, 0.08);
+      const gaps = beeps.slice(1).map((t, i) => Math.round((t - beeps[i]) * 100) / 100);
+      return { w, nodes, gaps, pitch: peak(a, 0.5, ms / 1000 - 0.3, 100, 1000, 5), fps: w.frames / w.seconds, shownFps: w.shown / w.seconds };
+    };
+    await key('Space'); await sleep(600); await key('Space');
+    const one = await heard('1x', ['Space'], 0, 3300);
+    check('playback runs in real time and shows every frame', Math.abs(one.fps - 30) < 2 && one.shownFps > 27, `${one.fps.toFixed(1)} fps, ${one.shownFps.toFixed(1)} pictures/s`);
+    check('playback sound: beeps one second apart at 220 Hz', one.gaps.length >= 2 && one.gaps.every((g) => Math.abs(g - 1) < 0.04) && Math.abs(one.pitch - 220) <= 5, `${one.gaps} ${one.pitch} Hz`);
+    const two = await heard('2x', ['KeyL', 'KeyL'], 0, 3300, 2000);
+    check('L twice plays at double speed with sound', Math.abs(two.fps - 60) < 4 && two.gaps.length >= 4 && two.gaps.every((g) => Math.abs(g - 0.5) < 0.04) && Math.abs(two.pitch - 440) <= 10, `${two.fps.toFixed(1)} fps, ${two.gaps}, ${two.pitch} Hz`);
+    const back = await heard('reverse', ['KeyJ'], 330, 3300);
+    check('J plays backward in real time with sound', Math.abs(back.fps - 30) < 2 && back.gaps.length >= 2 && back.gaps.every((g) => Math.abs(g - 1) < 0.04) && Math.abs(back.pitch - 220) <= 5, `${back.fps.toFixed(1)} fps, ${back.gaps}, ${back.pitch} Hz`);
+    check('backward playback shows at least 12 pictures a second on a long-GOP 1080p file', back.shownFps >= 12, `${back.shownFps.toFixed(1)} pictures/s`);
+    await q('K.player.pause(); K.player.seek(300);');
+    await key('KeyJ');
+    await sleep(1500);
+    const live = await q(`K.player.tick(); const c = K.player.canvas, o = document.createElement('canvas'); o.width = c.width; o.height = c.height;
+      const g = o.getContext('2d'); g.drawImage(c, 0, 0);
+      const px = (i) => g.getImageData(Math.floor(((i + 0.5) / 20) * o.width), Math.floor(o.height / 54), 1, 1).data[0];
+      let n = 0; for (let i = 0; i < 16; i++) if (px(i) > 128) n |= 1 << i;
+      return [px(16) > 128 && px(17) < 128 ? n : -1, K.player.frame];`);
+    await key('KeyK');
+    check('the picture shown while playing backward is the one under the playhead', live[0] >= 0 && Math.abs(live[0] - live[1]) <= 12, `shows ${live[0]} at ${live[1]}`);
+
+    await q("K.store.edit((s) => { s.clips = []; }); Q.put('v1', 'uhd60.mp4', 0, 180, { link: 'B' }); Q.put('a1', 'uhd60.mp4', 0, 180, { link: 'B' });");
+    const uhd = await heard('uhd', ['Space'], 0, 2500);
+    check('4K 60 fps footage plays in real time', Math.abs(uhd.fps - 30) < 2 && uhd.shownFps > 27, `${uhd.fps.toFixed(1)} fps, ${uhd.shownFps.toFixed(1)} pictures/s`);
+    const uhdBack = await heard('uhd-reverse', ['KeyJ'], 170, 2500);
+    await q('window.__tap.on = false;');
+    check('4K 60 fps long-GOP footage plays backward, with a few pictures a second', Math.abs(uhdBack.fps - 30) < 2 && uhdBack.shownFps >= 2, `${uhdBack.fps.toFixed(1)} fps, ${uhdBack.shownFps.toFixed(1)} pictures/s`);
+  },
+
+  /** Hard media: frame rates, timestamps, sizes, formats. */
+  async media() {
+    const names = ['num1080.mp4', 'uhd60.mp4', 'vfr.mp4', 'offset.mkv', 'offset.ts', 'tone441.wav', 'mono.wav', 'mono441.mp3', 'long.mp4', 'portrait.mp4', 'alpha.png', 'prores.mov'];
+    const status = await reset(names);
+    const by = Object.fromEntries(status.map((m) => [m.name, m]));
+    check('every test file opens', status.every((m) => m.status === 'ready'), status.filter((m) => m.status !== 'ready').map((m) => `${m.name}: ${m.error}`).join('; '));
+    const meta = (n) => `${by[n].duration.toFixed(2)}s ${by[n].width}x${by[n].height} ${by[n].fps}`;
+    check('4K 60 fps is read as such', meta('uhd60.mp4') === '6.00s 3840x2160 60', meta('uhd60.mp4'));
+    check('a file that starts at 7 s is as long as its content', Math.abs(by['offset.mkv'].duration - 6) < 0.1 && Math.abs(by['offset.ts'].duration - 6) < 0.1, `${meta('offset.mkv')} / ${meta('offset.ts')}`);
+    check('a turned phone video is portrait', by['portrait.mp4'].width === 1080 && by['portrait.mp4'].height === 1920, meta('portrait.mp4'));
+    check('the 11-minute file is 660 s', Math.abs(by['long.mp4'].duration - 660) < 0.05, meta('long.mp4'));
+    const codes = async (name, fps, frames, w = 1920, h = 1080) => q(`
+      K.store.edit((s) => { s.clips = []; s.fps = ${fps}; s.width = ${w}; s.height = ${h}; });
+      const len = K.model.mediaFrames(K.media.get(Q.ids['${name}']).ref, ${fps});
+      Q.put('v1', '${name}', 0, len);
+      const out = [];
+      for (const f of ${JSON.stringify(frames)}) out.push(await Q.code(f < 0 ? len + f : f));
+      return out;`);
+    check('1080p30: frames 0, 1, 37 and the last are exact', same(await codes('num1080.mp4', 30, [0, 1, 37, -1]), [0, 1, 37, 359]));
+    check('4K60 in a 60 fps sequence: exact frames', same(await codes('uhd60.mp4', 60, [0, 1, 119, -1], 3840, 2160), [0, 1, 119, 359]));
+    check('4K60 in a 30 fps sequence: every second frame', same(await codes('uhd60.mp4', 30, [0, 1, 59, -1]), [0, 2, 118, 358]));
+    const vfr = await codes('vfr.mp4', 60, [0, 2, 3, 299, 300, 301, -1], 1280, 720);
+    check('variable frame rate: each moment shows the frame the file has for it', same(vfr, [0, 0, 3, 297, 300, 301, 599]), vfr);
+    const off = await codes('offset.mkv', 30, [0, 1, 100, -1]);
+    check('a file that starts at 7 s shows its first frame on frame 0 (MKV)', same(off.slice(0, 3), [0, 1, 100]) && off[3] >= 179, off);
+    const ts = await codes('offset.ts', 30, [0, 1, 100, -1]);
+    check('a file that starts late shows its first frame on frame 0 (TS)', same(ts.slice(0, 3), [0, 1, 100]) && ts[3] >= 179, ts);
+    check('ProRes is converted and frame exact', same(await codes('prores.mov', 30, [0, 60, -1]), [0, 60, 119]));
+    check('the long file seeks exactly at 5 and 11 minutes', same(await codes('long.mp4', 30, [9000, 19799], 640, 360), [9000, 19799]));
+    check('30 fps footage in a 24 fps sequence drops the right frames', same(await codes('num1080.mp4', 24, [0, 3, 4, 24]), [0, 3, 5, 30]));
+
+    // Sound that is not 48 kHz stereo, and a late-starting file, exported together.
+    await q(`K.store.edit((s) => { s.clips = []; s.fps = 30; s.width = 1280; s.height = 720; });
+      Q.put('v1', 'offset.mkv', 0, 90, { link: 'A' }); Q.put('a1', 'offset.mkv', 0, 90, { link: 'A' });
+      Q.put('a1', 'tone441.wav', 90, 60); Q.put('a1', 'mono.wav', 150, 60); Q.put('a1', 'mono441.mp3', 210, 60);`);
+    const r = await exportTo('sound');
+    const a = audioOf(r.path);
+    const beeps = onsets(a);
+    const want = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+    const worst = Math.max(...want.map((t, i) => Math.abs((beeps[i] ?? 99) - t)));
+    check('44.1 kHz, mono and MP3 sound and the late-starting file all stay in sync', beeps.length === 9 && worst < 1 / 30, `${beeps} worst ${(worst * 1000).toFixed(1)} ms`);
+    const pitches = [0.3, 3.3, 5.3, 7.3].map((t) => peak(a, t, t + 0.6, 180, 260, 1));
+    check('no pitch change from resampling', pitches.every((f) => Math.abs(f - 220) <= 2), pitches);
+    const codesOut = codesOf(r.path).slice(0, 90).map((c) => c.n);
+    check('the late-starting file exports its own first 90 frames', runs(codesOut) === '0-89', runs(codesOut));
+  },
+});
+
+const wanted = process.argv.slice(2);
+for (const [name, run] of Object.entries(scenarios)) {
+  if (wanted.length && !wanted.includes(name)) continue;
+  console.log(`\n== ${name}`);
+  try {
+    await run();
+  } catch (e) {
+    check(`${name}: ran to the end`, false, e.message.split('\n')[0]);
+  }
+}
+const failed = results.filter((r) => !r.pass);
+console.log(`\n${results.length - failed.length} of ${results.length} checks passed`);
+for (const f of failed) console.log(`  failed: ${f.name}`);
+app.close();
+process.exitCode = failed.length ? 1 : 0;

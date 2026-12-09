@@ -24,6 +24,19 @@ export const MEDIA_EXT = {
 export const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 export const extOf = (name: string) => (name.includes('.') ? name.split('.').pop()!.toLowerCase() : '');
 
+let picking = false;
+
+/** Shows one system file dialog at a time; a second request while one is open gets no answer. */
+async function exclusive<T>(show: () => Promise<T | null>): Promise<T | null> {
+  if (picking) return null;
+  picking = true;
+  try {
+    return await show();
+  } finally {
+    picking = false;
+  }
+}
+
 function pickFiles(accept: string, multiple: boolean): Promise<File[]> {
   return new Promise((resolve) => {
     const input = document.createElement('input');
@@ -42,13 +55,13 @@ export async function pickMedia(filterName: string): Promise<Picked[]> {
     return files.map((file) => ({ name: file.name, file }));
   }
   const all = [...MEDIA_EXT.video, ...MEDIA_EXT.audio, ...MEDIA_EXT.image];
-  const picked = await open({ multiple: true, filters: [{ name: filterName, extensions: all }] });
+  const picked = await exclusive(() => open({ multiple: true, filters: [{ name: filterName, extensions: all }] }));
   return (picked ?? []).map((path) => ({ name: baseName(path), path }));
 }
 
 export async function pickSequenceFrame(filterName: string): Promise<string | null> {
   if (!isTauri) return null;
-  return await open({ multiple: false, filters: [{ name: filterName, extensions: MEDIA_EXT.image }] });
+  return await exclusive(() => open({ multiple: false, filters: [{ name: filterName, extensions: MEDIA_EXT.image }] }));
 }
 
 export async function pickProject(filterName: string): Promise<{ path: string | null; text: string } | null> {
@@ -56,7 +69,7 @@ export async function pickProject(filterName: string): Promise<{ path: string | 
     const [file] = await pickFiles('.kesit,application/json', false);
     return file ? { path: null, text: await file.text() } : null;
   }
-  const path = await open({ multiple: false, filters: [{ name: filterName, extensions: ['kesit'] }] });
+  const path = await exclusive(() => open({ multiple: false, filters: [{ name: filterName, extensions: ['kesit'] }] }));
   return path ? { path, text: await readText(path) } : null;
 }
 
@@ -66,13 +79,13 @@ export async function pickLut(filterName: string): Promise<{ key: string; text: 
     const [file] = await pickFiles('.cube', false);
     return file ? { key: file.name, text: await file.text() } : null;
   }
-  const path = await open({ multiple: false, filters: [{ name: filterName, extensions: ['cube'] }] });
+  const path = await exclusive(() => open({ multiple: false, filters: [{ name: filterName, extensions: ['cube'] }] }));
   return path ? { key: path, text: await readText(path) } : null;
 }
 
 export async function pickSavePath(defaultName: string, filterName: string, ext: string): Promise<string | null> {
   if (!isTauri) return defaultName;
-  return await save({ defaultPath: defaultName, filters: [{ name: filterName, extensions: [ext] }] });
+  return await exclusive(() => save({ defaultPath: defaultName, filters: [{ name: filterName, extensions: [ext] }] }));
 }
 
 export const readText = (path: string) => invoke<string>('read_text', { path });

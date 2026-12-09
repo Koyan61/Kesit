@@ -1,10 +1,48 @@
 import { ALL_FORMATS, AudioBufferSink, BlobSource, CanvasSink, Input, UrlSource, VideoSampleSink } from 'mediabunny';
+import type { VideoSample, WrappedAudioBuffer } from 'mediabunny';
 import { t } from './i18n';
 import { MediaRef, removeClips, snapRate, uid } from './model';
 import { MEDIA_EXT, Picked, baseName, conform, conformSequence, extOf, fileExists, fileUrl, isTauri } from './platform';
 import { store } from './store';
 
 export type MediaStatus = 'loading' | 'converting' | 'ready' | 'error' | 'offline';
+
+/** Where frames come from. Times count from the start of the media, whatever timestamps the file carries. */
+export interface FrameSource {
+  getSample(time: number): Promise<VideoSample | null>;
+  samples(start?: number, end?: number): AsyncGenerator<VideoSample, void, unknown>;
+}
+
+export interface SoundSource {
+  buffers(start?: number, end?: number): AsyncGenerator<WrappedAudioBuffer, void, unknown>;
+}
+
+/** Reads a video track whose first frame is not at time zero as if it were. */
+function framesFrom(sink: VideoSampleSink, origin: number): FrameSource {
+  if (!origin) return sink;
+  const moved = (sample: VideoSample) => {
+    sample.setTimestamp(sample.timestamp - origin);
+    return sample;
+  };
+  return {
+    async getSample(time) {
+      const sample = await sink.getSample(time + origin);
+      return sample && moved(sample);
+    },
+    async *samples(start = 0, end = Infinity) {
+      for await (const sample of sink.samples(start + origin, end + origin)) yield moved(sample);
+    },
+  };
+}
+
+function soundFrom(sink: AudioBufferSink, origin: number): SoundSource {
+  if (!origin) return sink;
+  return {
+    async *buffers(start = 0, end = Infinity) {
+      for await (const piece of sink.buffers(start + origin, end + origin)) yield { ...piece, timestamp: piece.timestamp - origin };
+    },
+  };
+}
 
 export interface MediaItem {
   ref: MediaRef;
@@ -13,8 +51,10 @@ export interface MediaItem {
   error?: string;
   file?: File;
   input?: Input;
-  vSink?: VideoSampleSink;
-  aSink?: AudioBufferSink;
+  vSink?: FrameSource;
+  aSink?: SoundSource;
+  /** Timestamp in the file that counts as time zero. */
+  origin?: number;
   image?: ImageBitmap;
   thumb?: HTMLCanvasElement;
   /** Peak level per 1/PEAKS_PER_SEC second, 0..1. */
@@ -160,7 +200,11 @@ class MediaLibrary {
       if (video && !(await video.canDecode())) throw new Error('video codec');
       if (audio && !(await audio.canDecode())) throw new Error('audio codec');
       const ref = item.ref;
-      ref.duration = await input.computeDuration();
+      // Recorders and stream captures write files that do not start at zero: the first frame is where the media begins.
+      const origin = video ? await video.getFirstTimestamp() : Math.max(0, await audio!.getFirstTimestamp());
+      const end = video ? await video.computeDuration() : await input.computeDuration();
+      item.origin = origin;
+      ref.duration = Math.max(0, end - origin);
       ref.hasVideo = !!video;
       ref.hasAudio = !!audio;
       ref.kind = video ? 'video' : 'audio';
@@ -169,9 +213,9 @@ class MediaLibrary {
         ref.height = await video.getDisplayHeight();
         const rate = await video.computeFrameRateMetrics().catch(() => null);
         ref.fps = snapRate(rate?.bestGuessFrameRate || 30);
-        item.vSink = new VideoSampleSink(video);
+        item.vSink = framesFrom(new VideoSampleSink(video), origin);
       }
-      if (audio) item.aSink = new AudioBufferSink(audio);
+      if (audio) item.aSink = soundFrom(new AudioBufferSink(audio), origin);
       item.input = input;
       return true;
     } catch {
@@ -193,7 +237,7 @@ class MediaLibrary {
     if (!track) return;
     try {
       const sink = new CanvasSink(track, { width: THUMB_WIDTH });
-      const frame = await sink.getCanvas(Math.min(1, item.ref.duration / 2));
+      const frame = await sink.getCanvas((item.origin ?? 0) + Math.min(1, item.ref.duration / 2));
       if (frame && !item.disposed) {
         item.thumb = this.shrink(frame.canvas as HTMLCanvasElement);
         this.emit();

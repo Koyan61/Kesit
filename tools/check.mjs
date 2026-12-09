@@ -374,10 +374,10 @@ const scenarios = {
             t.clip('v1', 'ramp.mp4', 60, 60, { reverse: true, offset: 150 }),
             t.clip('v1', 'ramp.mp4', 120, 30, { freeze: true, offset: 100 }),
             t.clip('v1', 'ramp.mp4', 150, 60, { speed: 50, offset: 60 }),
-            t.clip('a1', 'ramp.mp4', 0, 60, { speed: 200, offset: 20 }),
+            t.clip('a1', 'ramp.mp4', 0, 60, { speed: 200, offset: 20, keepPitch: false }),
             t.clip('a1', 'ramp.mp4', 60, 60, { reverse: true, offset: 150 }),
             t.clip('a1', 'ramp.mp4', 120, 30, { freeze: true, offset: 100 }),
-            t.clip('a1', 'ramp.mp4', 150, 60, { speed: 50, offset: 60 }));
+            t.clip('a1', 'ramp.mp4', 150, 60, { speed: 50, offset: 60, keepPitch: false }));
     `, [0, 25, 59, 60, 90, 119, 125, 149, 150, 190]);
     // The source frame n has luma 40 + n, which decodes to grey (40 + n - 16) * 255 / 219.
     const grey = (n) => ((40 + n - 16) * 255) / 219;

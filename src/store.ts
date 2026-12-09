@@ -1,6 +1,6 @@
 import { Project, Sequence, newProject } from './model';
 
-export type Tool = 'select' | 'razor' | 'ripple' | 'slip';
+export type Tool = 'select' | 'razor' | 'ripple' | 'roll' | 'slip';
 export type StoreEvent = 'change' | 'selection' | 'tool' | 'project' | 'dirty';
 
 const HISTORY_LIMIT = 200;

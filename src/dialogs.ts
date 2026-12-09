@@ -119,7 +119,12 @@ async function runExport(opts: Parameters<typeof exportVideo>[1]): Promise<void>
 export function openSettingsDialog(): void {
   const keysBox = h('div', { class: 'keys' });
 
+  let stopCapture: (() => void) | null = null;
   const capture = (command: Command, target: HTMLButtonElement) => {
+    // Only one key waits for a press: asking for another drops the first.
+    stopCapture?.();
+    renderKeys();
+    target = keysBox.querySelector<HTMLButtonElement>(`[data-command="${command.id}"]`)!;
     target.classList.add('active');
     target.querySelector('span')!.textContent = t('settings.pressKey');
     const onKey = async (e: KeyboardEvent) => {
@@ -127,7 +132,7 @@ export function openSettingsDialog(): void {
       e.stopPropagation();
       const combo = e.code === 'Escape' ? null : e.code === 'Backspace' ? '' : comboFromEvent(e);
       if (combo === null && e.code !== 'Escape') return;
-      removeEventListener('keydown', onKey, true);
+      stopCapture?.();
       if (combo !== null) {
         const clash = findByBinding(combo, command.id);
         if (clash) {
@@ -141,6 +146,10 @@ export function openSettingsDialog(): void {
       renderKeys();
     };
     addEventListener('keydown', onKey, true);
+    stopCapture = () => {
+      removeEventListener('keydown', onKey, true);
+      stopCapture = null;
+    };
   };
 
   const renderKeys = () => {
@@ -153,6 +162,7 @@ export function openSettingsDialog(): void {
           icon: 'keyboard', label: comboLabel(binding) || t('settings.noKey'), title: t('settings.change'),
           onClick: () => capture(command, keyButton),
         });
+        keyButton.dataset.command = command.id;
         const changed = binding !== command.keys;
         return h('div', { class: 'key-row' },
           h('span', { class: 'key-name' }, t(`cmd.${command.id}`)), keyButton,
@@ -193,7 +203,7 @@ export function openSettingsDialog(): void {
       },
     }),
     button({ icon: 'check', label: t('common.done'), class: 'primary', onClick: () => dlg.close() }),
-  ]);
+  ], () => stopCapture?.());
   dlg.el.classList.add('wide');
 }
 
@@ -238,8 +248,12 @@ export function openProjectSettingsDialog(): void {
   ]);
 }
 
+let aboutOpen = false;
+
 export async function openAboutDialog(): Promise<void> {
-  const [version, ffmpeg] = await Promise.all([appVersion(), ffmpegVersion()]);
+  if (aboutOpen) return;
+  aboutOpen = true;
+  const [version, ffmpeg] = await Promise.all([appVersion(), ffmpegVersion()]).catch(() => ['', null] as [string, string | null]);
   const body = h('div', { class: 'about' },
     h('h3', null, `Kesit ${version}`),
     h('p', null, t('about.tagline')),
@@ -254,5 +268,5 @@ export async function openAboutDialog(): Promise<void> {
       h('li', null, 'FFmpeg — LGPL / GPL')));
   const dlg = openDialog(t('cmd.app.about'), body, [
     button({ icon: 'check', label: t('common.done'), class: 'primary', onClick: () => dlg.close() }),
-  ]);
+  ], () => (aboutOpen = false));
 }

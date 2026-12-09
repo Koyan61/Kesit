@@ -10,6 +10,11 @@ is the trailer tools: titles, transitions, keyframes, speed/reverse/freeze, audi
 blur. Phase 3 (blend modes, masks, chroma key, markers, nesting, subtitles, audio effects) is not started. Left out on
 purpose: cloud templates, AI features, multicam, collaboration, VST/OFX plugins.
 
+0.3.0 (2026-12-09) is a quality pass, asked for as "check the features if they actually work correctly or they are
+industry standard": every feature was driven in the desktop app with real mouse and key input, compared with
+Premiere Pro (first), Resolve and CapCut, and fixed where it was wrong or needlessly different. What was found and
+decided is in [quality-pass.md](quality-pass.md); how it is tested is in [testing.md](testing.md).
+
 ## Stack
 
 - Tauri 2 shell (Rust) + TypeScript interface without a UI framework. Chosen over Electron (150 MB+) and Qt/C++.
@@ -50,9 +55,22 @@ OffscreenCanvas (with `preserveDrawingBuffer`, so the encoder can read the frame
   `getSample()` with only the latest request kept. A reversed clip, a frozen clip and a clip faster than 400% do
   not stream: they fetch frame by frame, which can fall behind real time on long-GOP files.
 - Clips starting within one second are opened early so the cut does not stall.
-- The clock is the AudioContext while audio plays (rate 1) and `performance.now()` otherwise. Shuttle at other
-  speeds and reverse are silent; reverse decodes frame by frame and is slower than real time on long-GOP files.
-- Audio: per clip, buffers are scheduled about 1.5 s ahead. Any edit during playback restarts scheduling.
+- The clock is the AudioContext whenever it runs, at every shuttle speed and direction, and `performance.now()`
+  until the audio device has woken up.
+- Audio: per clip, buffers are scheduled about 1.5 s ahead. Any edit during playback restarts scheduling. Since
+  0.3.0 sound plays while shuttling too (J/L at 1x to 8x, forward and backward), with the pitch following the
+  speed, as Premiere does without its "maintain pitch while shuttling" option.
+- Backward (0.3.0): when the source runs backward (J, or a reversed clip), `VideoReader.backward()` decodes a
+  stretch of 12 timeline frames before the playhead in one forward pass and shows it last frame first. Each pass
+  starts where the playhead will be when the pass is done (the last pass's time times the speed), so slow footage
+  skips pictures instead of falling behind. The kept frames are copies (`detached()`, an ImageBitmap at most
+  1280 wide wrapped in a VideoSample): holding the decoder's own frames stopped the hardware decoder after about
+  eight (found 2026-12-09: the pass never finished). Measured on a Radeon RX 6600: 1080p30 with a 250-frame GOP
+  went from 10 to 24 pictures a second; 4K60 with a 250-frame GOP shows 3 to 6. The picture can trail the playhead
+  by up to those 12 frames while moving; stopping shows the exact frame.
+- The playhead may sit past the last clip (`seek()` no longer clamps to the end), as in every other editor: it is
+  how you paste or place something after a gap. Playing from there starts again at the beginning, End goes to the
+  end of the last clip.
 
 ## Sound (`src/audio.ts`)
 
@@ -61,9 +79,23 @@ OffscreenCanvas (with `preserveDrawingBuffer`, so the encoder can read the frame
 
 - The gain of a clip is one curve sampled 100 times a second from `envelope()` in `model.ts`: volume keys (in dB),
   fade handles (straight lines), crossfades (equal power, sine and cosine).
-- Speed is the buffer source's `playbackRate`, so pitch follows speed. Pitch correction is not done.
+- Speed: with `keepPitch` off it is the buffer source's `playbackRate`, so pitch follows speed. With it on (the
+  default since 0.3.0) the source is stretched first (`src/stretch.ts`, WSOLA: 40 ms grains, each taken from where
+  the source best continues the one before, searched within 12 ms) and then played at rate 1.
+  - The stretch works on fixed five-second pieces of the source (`stretchedPiece()`, keyed by media, piece and
+    speed, the last 24 kept). The first and last grain of a piece sit exactly on its ends, so pieces join without a
+    seam and the preview and the export use the very same buffers wherever the playback or an export chunk starts.
+  - Found while measuring (2026-12-09): a coarse search alone (every fourth sample) left a steady drift of about
+    0.1% in pitch, which a three-second tone measurement showed as a level drop. A sample-by-sample pass around
+    the coarse best fixed it.
+  - Measured in exports: 220 Hz stays 220 Hz at 200% and 50%, level within 1 dB, beeps within 10 ms of where the
+    speed puts them. A one-frame beep at 50% comes out as two close pulses: grains are longer than the beep.
+  - The work yields to the page every 24 grains so the preview does not stall. Not done: a worker thread.
 - Reverse: the source is read in one-second windows from the end backwards and each window is flipped.
-- A frozen clip is silent.
+- `rate` on the job is the shuttle speed; negative plays the timeline backward, and the volume curve then runs
+  from the end of the window to its start.
+- A frame hold is a picture matter: an audio clip is never frozen (`normalizeProject()` clears the flag on audio
+  clips of older files, and Ctrl+Shift+F leaves the linked sound playing, as Premiere's Add Frame Hold does).
 
 ## Clip model (`src/model.ts`)
 
@@ -79,6 +111,12 @@ OffscreenCanvas (with `preserveDrawingBuffer`, so the encoder can read the frame
 - Transitions: `transIn` and `transOut` on a clip. Where two clips touch, the cut uses the later clip's `transIn`,
   else the earlier clip's `transOut`, centred on the cut. With no neighbour it is a one-sided fade. Clip lengths
   never change: the transition reads source beyond the cut, and holds the first or last frame when there is none.
+- Keys have three kinds of movement to the next key: `linear`, `ease` and, since 0.3.0, `hold`.
+- Marks: `outPoint` is the frame after the last one in the range, so pressing O includes the frame under the
+  playhead (Premiere's Out is inclusive). Before 0.3.0 the playhead frame was left out; a range saved by an older
+  version is therefore one frame shorter than Premiere would have made it, and is not converted.
+- `rippleRoom()` says how far a ripple may move later clips before one of them would run into a clip that stays;
+  `insertGap()` cuts every track at a frame and moves the rest later (insert edits and Paste Insert).
 - LUT: `lut` holds the path of a 3D `.cube` file (`src/luts.ts`). In a browser there is no path, so the name is the
   key and the data lives until the page reloads.
 
@@ -91,6 +129,27 @@ OffscreenCanvas (with `preserveDrawingBuffer`, so the encoder can read the frame
 - The keyframe diamonds are icon-only toggles with a tooltip; every real button still has icon and text.
 - New keys take the interpolation last chosen in the Keyframes section.
 
+## Dialogs and prompts (`src/ui.ts`, `src/actions.ts`, `src/dialogs.ts`, `src/platform.ts`)
+
+- `choiceDialog()` gives one button per answer and resolves to null when the dialog is closed without one.
+- Unsaved changes: Save, Don't save, Cancel (it was Discard / Keep editing only). `confirmDiscard()` keeps one
+  question open: three close requests in a row used to stack three prompts (found 2026-12-09 by sending the
+  window three close messages).
+- Restore autosave: Esc used to count as "Ignore" and deleted the autosave without a word (found 2026-12-09: the
+  leftover autosave vanished at the first start of the test run). Now only the "Delete it" button deletes; closing
+  the question keeps the file and asks again next time.
+- System file dialogs go through `exclusive()`, so a second key press while one is opening does not open another.
+- About waits for the FFmpeg version before it shows, so three quick requests opened three; it now opens once.
+- Shortcut settings: asking for a second key while one was waiting left both listening, and one press went to
+  both commands. Only one waits now.
+
+## Shortcuts added in 0.3.0
+
+From Premiere's defaults: N roll tool, comma insert and period overwrite from the media list, Ctrl+Shift+V paste
+insert, Ctrl+Shift+K cut all tracks, Shift+I / Shift+O go to in / out, Ctrl+Shift+I / Ctrl+Shift+O clear in / out.
+Backspace does what Delete does unless the user binds it to something else (`installKeyHandler()`); Backspace
+cannot be bound in Settings, where it clears a shortcut.
+
 ## Shortcuts added in 0.2.0
 
 Ctrl+T title (Premiere: new text layer), Ctrl+D and Ctrl+Shift+D default video and audio transition, Ctrl+R speed
@@ -99,6 +158,10 @@ has no defaults for them: Ctrl+Shift+F freeze frame, Alt+Left/Right previous and
 
 ## Media (`src/media.ts`, `src-tauri/src/main.rs`)
 
+- Time zero (0.3.0): a file's first timestamp is not always zero (MKV and TS from recorders, stream captures).
+  `attach()` takes the first video timestamp as the media's start (`MediaItem.origin`) and wraps the sinks
+  (`framesFrom()`, `soundFrom()`) so everything else counts from zero. Before, a file starting at 7 s showed 7 s of
+  black and was 7 s too long. A media's length is now its video track's length, not the longest track's.
 - A file is used directly when Mediabunny can read the container and WebCodecs can decode every track.
   Otherwise `conform` makes an H.264/AAC copy in the app cache (`media/<hash>.mp4`, keyed by path, size and
   modified time). GOP 12 and no B-frames keep scrubbing quick.
@@ -143,28 +206,20 @@ has no defaults for them: Ctrl+Shift+F freeze frame, Alt+Left/Right previous and
 - Times are whole frames at the sequence rate. The first clip sets frame size and rate (`autoSize`).
 - Moves and placements overwrite (`carve`). A plain trim stops at the neighbour; a ripple trim moves everything
   that starts after the edit point on every track.
-- Known limit: a ripple can make clips on other tracks overlap when a clip there spans the edit point.
+- A ripple trim stops where a later clip on any track would run into a clip that stays (`rippleRoom()`), which is
+  what Premiere shows as "trim blocked". Before 0.3.0 the clips overlapped.
+- Roll (0.3.0): tool N, or Ctrl with the ripple tool. The clip on the other side of the cut gives or takes the
+  same frames; it stops when either source runs out. Ctrl with the select tool is still a ripple trim.
+- Insert (0.3.0): comma, Ctrl+drop from the media list and Ctrl+Shift+V open a gap on every track first.
+- Ctrl+K cuts the selected clips under the playhead, and every clip under it when none of them is selected (it
+  used to do nothing when the selection was somewhere else). Ctrl+Shift+K always cuts every track.
+- Paste moves the playhead to the end of what was pasted, so pasting again continues from there.
+- Keyboard zoom keeps the playhead where it is on screen when it is in view (it used the middle of the view);
+  the wheel zooms at the mouse with Ctrl or Alt and scrolls the tracks up and down with Shift.
 - Bin-to-timeline dragging uses mouse events, not HTML drag and drop: Tauri's file-drop handling turns HTML drag
   and drop off on Windows.
 - Shortcuts match `KeyboardEvent.code` (physical position), so I/O and the rest work on a Turkish Q layout.
 
 ## Testing
 
-- `tools/check.mjs` (needs the desktop app running with the debugging port, see below, and FFmpeg) builds small
-  projects in the app, saves preview frames, exports MP4 files and compares them: every exported frame against the
-  preview frame (PSNR) and against the value it should have, and the exported sound by tone level and pitch. It also
-  drives the inspector, the timeline handles and live playback. Run 2026-12-09 on 0.2.0: all checks passed.
-  The `hevc` and `uhd` scenarios skip H.265 with a SKIP line on a computer whose web view cannot encode it.
-  Its clips are made by FFmpeg on the first run in `test-media/check`. `color=red` from FFmpeg decodes to
-  (253, 23, 0) in the web view, not pure red, which is why the script measures against that.
-- Release build (2026-12-09, `npm run tauri build -- --no-bundle`, 3.7 MB, first for 0.2.0 and again for 0.2.1): `window.kesit` does not exist
-  there, so the script cannot run against it. It was started with the debugging port and a project set as the last
-  project: media opened, the WebGL preview drew a blurred clip, a dissolve and a rotated title, Space played, Ctrl+T
-  and undo worked, About showed 0.2.0. Export was not run in the release build (its save dialog is native), and the
-  installer (`nsis` bundle) was not built.
-- Not covered by the script: the native file dialog behind "Load LUT" (the LUT itself is loaded by path), and how
-  the result looks and sounds to a person.
-- `npm run dev` + a browser covers the interface, editing, preview and export. Dev builds expose `window.kesit`.
-- In a hidden browser pane `requestAnimationFrame` does not fire; drive `player.tick()` by hand there.
-- `tools/cdp.mjs` talks to the running desktop app when it is started with
-  `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9223`.
+See [testing.md](testing.md).

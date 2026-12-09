@@ -99,7 +99,8 @@ export function installKeyHandler(): void {
       return;
     }
     const combo = comboFromEvent(e);
-    const command = combo ? findByBinding(combo) : undefined;
+    // Backspace stands in for Delete unless it has a command of its own.
+    const command = combo ? findByBinding(combo) ?? findByBinding(combo.replace(/Backspace$/, 'Delete')) : undefined;
     if (!command) return;
     e.preventDefault();
     command.run();

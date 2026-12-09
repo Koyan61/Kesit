@@ -30,18 +30,18 @@ computer.
 
 | | |
 |---|---|
-| ✂️ **Cut and trim** | Split clips with the razor, drag an edge to trim, and close gaps in one move. Clips snap to each other and to the playhead, so cuts land exactly where you want them. |
+| ✂️ **Cut and trim** | Split clips with the razor, drag an edge to trim, roll a cut between two clips, and close gaps in one move. Drop a clip over what is there, or insert it and push the rest along. Clips snap to each other and to the playhead, so cuts land exactly where you want them. |
 | 🎞️ **Layer your tracks** | Stack video, images and sound on as many tracks as you need. Video and its sound stay linked and move together, until you choose to separate them. |
-| ▶️ **See it as you work** | Smooth real-time preview with sound. Step frame by frame, or shuttle backward and forward with J, K and L. |
+| ▶️ **See it as you work** | Smooth real-time preview with sound. Step frame by frame, or shuttle backward and forward with J, K and L, with sound in both directions. |
 | 📥 **Open what you have** | MP4, MOV, WebM, MP3, WAV, PNG and JPG open directly. ProRes, AVI and numbered image sequences from Blender or Unreal Engine are converted for you (with [FFmpeg](https://ffmpeg.org) installed). |
 | 🚀 **Export fast** | Ready-made settings for YouTube 4K, YouTube 1080p and Steam trailers. Your graphics card does the encoding: a 19-second 1080p test timeline exported in under 5 seconds on a mid-range card. |
 | 🎚️ **Adjust every clip** | Size, position, rotation, opacity, crop, blur and volume for each clip, so a logo sits in the corner and the music sits under the voice. |
 | 🔤 **Add titles** | Put text on any video track, with your own font, size, colour, alignment, outline and shadow. |
 | 🔀 **Blend your cuts** | Cross dissolve, dip to black and audio crossfades between clips, each as long as you like. Every sound clip has fade-in and fade-out handles you can drag. |
-| 🎬 **Animate with keyframes** | Position, size, rotation, opacity and volume can change over time, with straight or eased movement. |
-| ⏩ **Change the speed** | Slow motion, fast forward, reverse and freeze frames, for each clip. |
+| 🎬 **Animate with keyframes** | Position, size, rotation, opacity and volume can change over time, with straight or eased movement, or a sudden jump. |
+| ⏩ **Change the speed** | Slow motion, fast forward, reverse and freeze frames, for each clip. The sound keeps its pitch when you slow it down or speed it up, unless you switch that off. |
 | 🌈 **Correct the colour** | Exposure, contrast, saturation and temperature for each clip, and `.cube` LUT files for a finished look. |
-| 💾 **Keep your work safe** | Undo and redo for every edit. Your project is saved in the background every 30 seconds and comes back after a crash. |
+| 💾 **Keep your work safe** | Undo and redo for every edit. Your project is saved in the background every 30 seconds and comes back after a crash. Closing with unsaved changes asks whether to save first. |
 | 🎨 **Made to be comfortable** | Light and dark mode, English and Turkish, and the keyboard shortcuts editors already know. Every shortcut can be changed. |
 
 ## Why Kesit?
@@ -55,12 +55,14 @@ computer.
 
 ## What it does today, and what comes next
 
-Kesit is young. Version 0.1.0 was the core editor: import, timeline, preview and export. Version 0.2.0 adds the tools
-a trailer needs: titles, transitions, keyframes, speed and colour.
+Kesit is young. Version 0.1.0 was the core editor: import, timeline, preview and export. Version 0.2.0 added the tools
+a trailer needs: titles, transitions, keyframes, speed and colour. Version 0.3.0 went through every one of them and
+made them behave the way professional editors do: roll and insert edits, sound while shuttling, pitch that stays put
+when the speed changes, and many fixes.
 
 | ✅ In this version | 🔜 Coming next |
 |---|---|
-| Import, multi-track timeline, cut, trim, ripple and slip | Blend modes and masks |
+| Import, multi-track timeline, cut, trim, ripple, roll, slip and insert | Blend modes and masks |
 | Real-time preview with sound | Green screen (chroma key) |
 | Titles, transitions, audio fades and crossfades | Markers and subtitles |
 | Keyframes, speed, reverse and freeze frames | Sequences inside sequences |
@@ -91,11 +93,14 @@ Then, in the program:
 | Play / pause | Space | Select tool | V |
 | Shuttle backward / stop / forward | J / K / L | Razor tool | C |
 | Previous / next frame | ← / → | Ripple tool | B |
+| Five frames back / forward | Shift+← / Shift+→ | Roll tool | N |
 | Previous / next cut | ↑ / ↓ | Slip tool | Y |
 | Mark in / out | I / O | Snap on or off | S |
-| Split at the playhead | Ctrl+K | Zoom in / out / fit | = / - / \ |
-| Trim start / end to the playhead | Q / W | Add selected media to the timeline | . |
-| Delete / delete and close the gap | Del / Shift+Del | Import / export | Ctrl+I / Ctrl+M |
+| Go to in / out | Shift+I / Shift+O | Zoom in / out / fit | = / - / \ |
+| Clear in / out / both | Ctrl+Shift+I / O / X | Import / export | Ctrl+I / Ctrl+M |
+| Split at the playhead / on all tracks | Ctrl+K / Ctrl+Shift+K | Overwrite / insert selected media | . / , |
+| Trim start / end to the playhead | Q / W | Paste / paste as an insert | Ctrl+V / Ctrl+Shift+V |
+| Delete / delete and close the gap | Del or ⌫ / Shift+Del | Link or unlink picture and sound | Ctrl+L |
 | Add a title | Ctrl+T | Speed | Ctrl+R |
 | Video / audio transition | Ctrl+D / Ctrl+Shift+D | Freeze frame at the playhead | Ctrl+Shift+F |
 | Previous / next keyframe | Alt+← / Alt+→ | | |
@@ -104,8 +109,9 @@ Shortcuts follow the position of the key, not the letter printed on it, so they 
 layout. Change any of them in **Settings** (Ctrl+,).
 
 **Mouse:** hold Ctrl while trimming to close the gap as you go, hold Alt to move a video clip without its sound,
-Shift+click to select more clips, scroll to move along the timeline, and Ctrl+scroll to zoom. Drag the white dots at
-the top corners of a sound clip to fade it in and out.
+Shift+click to select more clips, and hold Ctrl while dropping a file from the Media list to insert it instead of
+overwriting. Scroll to move along the timeline, Ctrl+scroll or Alt+scroll to zoom, Shift+scroll to move up and down
+through the tracks. Drag the white dots at the top corners of a sound clip to fade it in and out.
 
 ## System requirements
 
@@ -119,8 +125,14 @@ the top corners of a sound clip to fade it in and out.
 ## Good to know
 
 - Kesit never changes your original files. A project file (`.kesit`) only remembers where they are, so keep them in place.
-- Shuttling backward with J is silent, and slower than real time on some files. A clip you have reversed plays with its sound.
-- Changing a clip's speed changes the pitch of its sound. A freeze frame is silent.
+- Playing backward shows fewer pictures a second than playing forward, because video files are made to be read
+  forward. Ordinary 1080p footage stays smooth; 4K footage from some recorders drops to a few pictures a second.
+  The export is not affected.
+- A clip's sound keeps its pitch when you change its speed. Very short clicks can sound doubled at slow speeds;
+  turn off **Keep pitch** in the Inspector's Speed section to get the plain speed-up or slow-down sound instead.
+- A freeze frame holds the picture only: the clip's sound plays on, so cut or mute it if you want silence.
+- A mark out (O) includes the frame you are on. In projects from before 0.3.0 it did not, so their marked range ends
+  one frame earlier.
 - A transition between two clips uses a little footage from beyond the cut on each side. Where a clip has none left,
   its first or last frame is held instead.
 - LUT files must be 3D `.cube` files. A project remembers where the file is, like it does for media.

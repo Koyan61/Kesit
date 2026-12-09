@@ -1,17 +1,23 @@
-import type { AudioBufferSink } from 'mediabunny';
+import type { SoundSource } from './media';
 import { Clip, Sequence, audioRange, envelope, stepOf } from './model';
+import { stretch } from './stretch';
 
 const CURVE_RATE = 100;
 const REVERSE_WINDOW = 1;
+/** Seconds of source that are pitch-corrected in one piece. */
+const STRETCH_SECONDS = 5;
+const STRETCH_KEEP = 24;
 
 export interface AudioJob {
   ctx: BaseAudioContext;
   seq: Sequence;
   clip: Clip;
-  sink: AudioBufferSink;
+  sink: SoundSource;
   /** Timeline window in seconds. */
   from: number;
   to: number;
+  /** Timeline seconds per second of playback; negative plays backward. Normal speed when left out. */
+  rate?: number;
   /** Context time of a timeline time. */
   at: (time: number) => number;
   alive: () => boolean;
@@ -20,11 +26,13 @@ export interface AudioJob {
   onNode?: (node: AudioBufferSourceNode) => void;
 }
 
-/** One second of source audio, turned back to front. */
-async function reversed(ctx: BaseAudioContext, sink: AudioBufferSink, lo: number, hi: number): Promise<AudioBuffer | null> {
+/** The source audio between two times as one buffer, silent where the file has nothing. */
+async function collect(sink: SoundSource, lo: number, hi: number): Promise<AudioBuffer | null> {
   let out: AudioBuffer | null = null;
   for await (const { buffer, timestamp } of sink.buffers(lo, hi)) {
-    out ??= ctx.createBuffer(buffer.numberOfChannels, Math.max(1, Math.round((hi - lo) * buffer.sampleRate)), buffer.sampleRate);
+    out ??= new AudioBuffer({
+      numberOfChannels: buffer.numberOfChannels, length: Math.max(1, Math.round((hi - lo) * buffer.sampleRate)), sampleRate: buffer.sampleRate,
+    });
     const pos = Math.round((timestamp - lo) * buffer.sampleRate);
     const i0 = Math.max(0, -pos);
     const i1 = Math.min(buffer.length, out.length - pos);
@@ -33,8 +41,40 @@ async function reversed(ctx: BaseAudioContext, sink: AudioBufferSink, lo: number
       out.getChannelData(ch).set(buffer.getChannelData(Math.min(ch, buffer.numberOfChannels - 1)).subarray(i0, i1), pos + i0);
     }
   }
-  if (out) for (let ch = 0; ch < out.numberOfChannels; ch++) out.getChannelData(ch).reverse();
   return out;
+}
+
+/** A stretch of a buffer, turned back to front. */
+function reversedPart(buffer: AudioBuffer, offset: number, length: number): AudioBuffer {
+  const i0 = Math.max(0, Math.min(buffer.length - 1, Math.round(offset * buffer.sampleRate)));
+  const n = Math.max(1, Math.min(buffer.length - i0, Math.round(length * buffer.sampleRate)));
+  const out = new AudioBuffer({ numberOfChannels: buffer.numberOfChannels, length: n, sampleRate: buffer.sampleRate });
+  for (let ch = 0; ch < out.numberOfChannels; ch++) out.getChannelData(ch).set(buffer.getChannelData(ch).slice(i0, i0 + n).reverse());
+  return out;
+}
+
+const stretched = new Map<string, Promise<AudioBuffer | null>>();
+
+/** One fixed piece of a source at a changed speed with its pitch kept. Pieces are remembered, newest last. */
+function stretchedPiece(sink: SoundSource, mediaId: string, index: number, speed: number): Promise<AudioBuffer | null> {
+  const key = `${mediaId}:${index}:${speed}`;
+  let piece = stretched.get(key);
+  stretched.delete(key);
+  piece ??= (async () => {
+    const source = await collect(sink, index * STRETCH_SECONDS, (index + 1) * STRETCH_SECONDS);
+    if (!source) return null;
+    const channels = Array.from({ length: source.numberOfChannels }, (_, ch) => source.getChannelData(ch));
+    const data = await stretch(channels, source.sampleRate, speed);
+    const out = new AudioBuffer({ numberOfChannels: data.length, length: data[0].length, sampleRate: source.sampleRate });
+    data.forEach((d, ch) => out.getChannelData(ch).set(d));
+    return out;
+  })();
+  stretched.set(key, piece);
+  for (const old of stretched.keys()) {
+    if (stretched.size <= STRETCH_KEEP) break;
+    stretched.delete(old);
+  }
+  return piece;
 }
 
 /**
@@ -46,23 +86,35 @@ export async function playClip(job: AudioJob): Promise<void> {
   const { fps } = seq;
   const step = stepOf(clip);
   if (step === 0) return;
+  const shuttle = job.rate ?? 1;
   const [first, last] = audioRange(seq, clip);
   const a = Math.max(job.from, first / fps);
   const b = Math.min(job.to, last / fps);
   if (b <= a) return;
 
+  // The volume curve runs in playback order: from b down to a when the timeline plays backward.
   const gain = ctx.createGain();
   const level = envelope(seq, clip);
   const points = Math.max(2, Math.ceil((b - a) * CURVE_RATE) + 1);
   const curve = new Float32Array(points);
-  for (let i = 0; i < points; i++) curve[i] = level((a + ((b - a) * i) / (points - 1)) * fps);
-  gain.gain.setValueCurveAtTime(curve, Math.max(at(a), ctx.currentTime), b - a);
+  for (let i = 0; i < points; i++) {
+    const p = i / (points - 1);
+    curve[i] = level((shuttle > 0 ? a + (b - a) * p : b - (b - a) * p) * fps);
+  }
+  gain.gain.setValueCurveAtTime(curve, Math.max(at(shuttle > 0 ? a : b), ctx.currentTime), (b - a) / Math.abs(shuttle));
   gain.connect(ctx.destination);
 
-  const rate = Math.abs(step);
+  const speed = Math.abs(step);
+  const keepPitch = clip.keepPitch && speed !== 1;
+  // With the pitch kept, the speed change is already in the buffers and only the shuttle speed is left.
+  const rate = (keepPitch ? 1 : speed) * Math.abs(shuttle);
+  const ascending = step * shuttle > 0;
   const sourceTime = (t: number) => (clip.offset + (t * fps - clip.start) * step) / fps;
   const timelineTime = (s: number) => (clip.start + (s * fps - clip.offset) / step) / fps;
+  const lo = Math.max(0, Math.min(sourceTime(a), sourceTime(b)));
+  const hi = Math.max(sourceTime(a), sourceTime(b));
 
+  /** Plays part of a buffer; `start` is the timeline time at which its first sample sounds. */
   const emit = async (buffer: AudioBuffer, offset: number, length: number, start: number) => {
     let when = at(start);
     const late = ctx.currentTime - when;
@@ -82,9 +134,22 @@ export async function playClip(job: AudioJob): Promise<void> {
     await job.pace?.(when);
   };
 
-  if (step > 0) {
-    const lo = Math.max(0, sourceTime(a));
-    const hi = sourceTime(b);
+  if (keepPitch) {
+    const firstPiece = Math.floor(lo / STRETCH_SECONDS);
+    const lastPiece = Math.ceil(hi / STRETCH_SECONDS) - 1;
+    for (let n = 0; n <= lastPiece - firstPiece && alive(); n++) {
+      const index = ascending ? firstPiece + n : lastPiece - n;
+      const buffer = await stretchedPiece(sink, clip.media, index, speed);
+      if (!buffer || !alive()) continue;
+      const s0 = Math.max(lo, index * STRETCH_SECONDS);
+      const s1 = Math.min(hi, (index + 1) * STRETCH_SECONDS);
+      const offset = (s0 - index * STRETCH_SECONDS) / speed;
+      const length = (s1 - s0) / speed;
+      if (length <= 0) continue;
+      if (ascending) await emit(buffer, offset, length, timelineTime(s0));
+      else await emit(reversedPart(buffer, offset, length), 0, length, timelineTime(s1));
+    }
+  } else if (ascending) {
     for await (const { buffer, timestamp } of sink.buffers(lo, hi)) {
       if (!alive()) break;
       const s0 = Math.max(timestamp, lo);
@@ -92,11 +157,10 @@ export async function playClip(job: AudioJob): Promise<void> {
       if (s1 > s0) await emit(buffer, s0 - timestamp, s1 - s0, timelineTime(s0));
     }
   } else {
-    const bottom = Math.max(0, sourceTime(b));
-    for (let hi = sourceTime(a); hi > bottom && alive(); hi -= REVERSE_WINDOW) {
-      const lo = Math.max(bottom, hi - REVERSE_WINDOW);
-      const buffer = await reversed(ctx, sink, lo, hi);
-      if (buffer && alive()) await emit(buffer, 0, buffer.duration, timelineTime(hi));
+    for (let top = hi; top > lo && alive(); top -= REVERSE_WINDOW) {
+      const bottom = Math.max(lo, top - REVERSE_WINDOW);
+      const buffer = await collect(sink, bottom, top);
+      if (buffer && alive()) await emit(reversedPart(buffer, 0, buffer.duration), 0, buffer.duration, timelineTime(top));
     }
   }
 }

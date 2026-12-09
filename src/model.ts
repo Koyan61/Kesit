@@ -8,7 +8,7 @@ export interface Track {
   muted: boolean;
 }
 
-export type Ease = 'linear' | 'ease';
+export type Ease = 'linear' | 'ease' | 'hold';
 export type KeyProp = 'x' | 'y' | 'scale' | 'rotation' | 'opacity' | 'gain';
 export type TransitionKind = 'dissolve' | 'dip' | 'crossfade';
 export type Align = 'left' | 'center' | 'right';
@@ -63,6 +63,8 @@ export interface Clip {
   reverse: boolean;
   /** Holds the frame at `offset` for the whole clip. */
   freeze: boolean;
+  /** Keeps the pitch of the sound when the speed is not 100%. */
+  keepPitch: boolean;
   fadeIn: number;
   fadeOut: number;
   transIn: Transition | null;
@@ -137,7 +139,7 @@ const CLIP_LOOK = {
 type ClipCore = Pick<Clip, 'track' | 'media' | 'start' | 'len'> & Partial<Clip>;
 
 export function makeClip(core: ClipCore): Clip {
-  return { id: uid(), offset: 0, link: null, ...CLIP_LOOK, transIn: null, transOut: null, keys: {}, title: null, ...core };
+  return { id: uid(), offset: 0, link: null, ...CLIP_LOOK, keepPitch: true, transIn: null, transOut: null, keys: {}, title: null, ...core };
 }
 
 export const cloneClip = (c: Clip, patch: Partial<Clip> = {}): Clip => ({ ...structuredClone(c), ...patch });
@@ -150,6 +152,8 @@ export function resetLook(c: Clip): void {
 /** Fills in whatever a project saved by an older version lacks. */
 export function normalizeProject(p: Project): Project {
   p.seq.clips = p.seq.clips.map((c) => makeClip(c));
+  // A frame hold belongs to pictures only.
+  for (const c of p.seq.clips) if (trackById(p.seq, c.track)?.kind === 'audio') c.freeze = false;
   return p;
 }
 
@@ -230,6 +234,7 @@ export function valueAt(c: Clip, prop: KeyProp, local: number): number {
   while (keys[i].f < local) i++;
   const a = keys[i - 1];
   const b = keys[i];
+  if (a.ease === 'hold') return a.v;
   let p = (local - a.f) / (b.f - a.f);
   if (a.ease === 'ease') p = p * p * (3 - 2 * p);
   return a.v + (b.v - a.v) * p;
@@ -479,6 +484,33 @@ export function shiftFrom(s: Sequence, frame: number, delta: number, skip?: Set<
   for (const c of s.clips) if (c.start >= frame && !skip?.has(c.id)) c.start += delta;
 }
 
+/**
+ * How far a ripple at a frame may move the later clips without two clips colliding. The listed clips are the
+ * ones being trimmed: their ends move by the same amount. Negative numbers move earlier.
+ */
+export function rippleRoom(s: Sequence, ids: Set<string>, frame: number): { min: number; max: number } {
+  let min = -Infinity;
+  let max = Infinity;
+  for (const track of s.tracks) {
+    const on = s.clips.filter((c) => c.track === track.id);
+    const staying = on.filter((c) => !ids.has(c.id) && c.start < frame);
+    const moving = on.filter((c) => !ids.has(c.id) && c.start >= frame);
+    if (staying.length && moving.length) min = Math.max(min, Math.max(...staying.map(clipEnd)) - Math.min(...moving.map((c) => c.start)));
+    for (const c of on) {
+      if (!ids.has(c.id)) continue;
+      for (const o of staying) if (o.start >= clipEnd(c)) max = Math.min(max, o.start - clipEnd(c));
+    }
+  }
+  return { min, max };
+}
+
+/** Opens a gap on every track: clips under the frame are cut, everything from there on moves later. */
+export function insertGap(s: Sequence, frame: number, len: number): void {
+  if (len <= 0) return;
+  splitAt(s, s.clips.map((c) => c.id), frame);
+  shiftFrom(s, frame, len);
+}
+
 /** Removes the clips and closes each gap that no other clip overlaps. */
 export function rippleDelete(s: Sequence, ids: Set<string>): void {
   const ranges = s.clips
@@ -536,9 +568,11 @@ export interface Placement {
   frame: number;
   videoTrack: number;
   audioTrack: number;
+  /** Makes room first instead of overwriting what is there. */
+  insert?: boolean;
 }
 
-/** Overwrites a media item onto the timeline. Returns the ids of the new clips. */
+/** Puts a media item on the timeline, overwriting what is there unless it is an insert. Returns the ids of the new clips. */
 export function placeMedia(s: Sequence, p: Placement): string[] {
   const { media } = p;
   if (s.autoSize && s.clips.length === 0 && media.hasVideo && media.width > 0) {
@@ -551,6 +585,7 @@ export function placeMedia(s: Sequence, p: Placement): string[] {
   const frame = Math.max(0, Math.round(p.frame));
   const link = media.hasVideo && media.hasAudio ? uid() : null;
   const ids: string[] = [];
+  if (p.insert) insertGap(s, frame, len);
   const put = (kind: TrackKind, index: number) => {
     let tracks = tracksOf(s, kind);
     while (tracks.length <= index) {

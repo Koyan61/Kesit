@@ -1,10 +1,10 @@
 import {
-  ArrowLeftRight, AudioLines, Blend, Check, ChevronLeft, ChevronRight, ChevronsLeftRightEllipsis, Clapperboard,
-  ClipboardPaste, Copy, Crop, Diamond, Download, Eye, EyeOff, FilePlus2, FileUp, Film, FoldHorizontal, FolderOpen,
+  ArrowLeftRight, AudioLines, BetweenVerticalStart, Blend, Check, ChevronLeft, ChevronRight, ChevronsLeftRightEllipsis,
+  Clapperboard, ClipboardPaste, ClipboardPlus, Copy, Crop, Diamond, Download, Eye, EyeOff, FilePlus2, FileUp, Film, FoldHorizontal, FolderOpen,
   FolderSearch, Gauge, Image, Images, Import, Info, Keyboard, Languages, Link2, Magnet, Maximize2, Menu, MousePointer2,
   Move, Music, Palette, Pause, Play, Plus, Redo2, Rewind, RotateCcw, Save, SaveAll, Scissors, Settings, SkipBack,
   SkipForward, SlidersHorizontal, Snowflake, SquareSplitHorizontal, StepBack, StepForward, Trash2, TriangleAlert, Type,
-  Undo2, Unlink2, Volume2, VolumeX, X, ZoomIn, ZoomOut, createElement,
+  Undo2, UnfoldHorizontal, Unlink2, Volume2, VolumeX, X, ZoomIn, ZoomOut, createElement,
 } from 'lucide';
 
 const ICONS = {
@@ -18,7 +18,7 @@ const ICONS = {
   reveal: FolderSearch, warning: TriangleAlert, project: Clapperboard, sliders: SlidersHorizontal,
   addToTimeline: ChevronsLeftRightEllipsis, title: Type, transition: Blend, crossfade: AudioLines, key: Diamond,
   keyPrev: ChevronLeft, keyNext: ChevronRight, freeze: Snowflake, reverse: Rewind, speed: Gauge, crop: Crop,
-  transform: Move, lut: FileUp,
+  transform: Move, lut: FileUp, roll: UnfoldHorizontal, insert: BetweenVerticalStart, pasteInsert: ClipboardPlus,
 };
 
 export type IconName = keyof typeof ICONS;
@@ -127,20 +127,33 @@ export function openDialog(title: string, body: Node, footer: Node[], onClose?: 
   return { el, close: () => el.close() };
 }
 
-export function confirmDialog(title: string, message: string, yes: string, no: string, icon_: IconName = 'check'): Promise<boolean> {
+export interface Choice<T extends string> {
+  id: T;
+  label: string;
+  icon: IconName;
+  primary?: boolean;
+}
+
+/** Asks a question with one button per answer. Resolves to null when the dialog is closed without an answer. */
+export function choiceDialog<T extends string>(title: string, message: string, choices: Choice<T>[]): Promise<T | null> {
   return new Promise((resolve) => {
-    let answer = false;
-    const dlg = openDialog(title, h('p', null, message), [
-      button({ icon: 'close', label: no, onClick: () => dlg.close() }),
-      button({
-        icon: icon_, label: yes, class: 'primary',
-        onClick: () => {
-          answer = true;
-          dlg.close();
-        },
-      }),
-    ], () => resolve(answer));
+    let answer: T | null = null;
+    const dlg = openDialog(title, h('p', null, message), choices.map((c) => button({
+      icon: c.icon, label: c.label, class: c.primary ? 'primary' : '',
+      onClick: () => {
+        answer = c.id;
+        dlg.close();
+      },
+    })), () => resolve(answer));
   });
+}
+
+export async function confirmDialog(title: string, message: string, yes: string, no: string, icon_: IconName = 'check'): Promise<boolean> {
+  const answer = await choiceDialog(title, message, [
+    { id: 'no', label: no, icon: 'close' },
+    { id: 'yes', label: yes, icon: icon_, primary: true },
+  ]);
+  return answer === 'yes';
 }
 
 export function toast(message: string, kind: 'info' | 'error' = 'info', action?: { label: string; icon: IconName; run: () => void }): void {

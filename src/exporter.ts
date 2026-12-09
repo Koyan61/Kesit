@@ -1,10 +1,10 @@
 import {
   AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output, StreamTarget, canEncodeAudio, canEncodeVideo,
 } from 'mediabunny';
-import type { VideoSample, VideoSampleSink } from 'mediabunny';
+import type { VideoSample } from 'mediabunny';
 import { playClip } from './audio';
 import { luts } from './luts';
-import { media } from './media';
+import { FrameSource, media } from './media';
 import { Sequence, mediaFrames, seqEnd, sourceAt, stepOf, trackById, visibleClips } from './model';
 import { downloadBlob, ffmpegVersion, isTauri, openExportFile } from './platform';
 import { Drawable, Renderer, composite } from './render';
@@ -71,7 +71,7 @@ class FrameCursor {
   private done = false;
   private curTime = -1;
 
-  constructor(private sink: VideoSampleSink, startTime: number, forward: boolean) {
+  constructor(private sink: FrameSource, startTime: number, forward: boolean) {
     this.iter = forward ? sink.samples(Math.max(0, startTime)) : null;
   }
 

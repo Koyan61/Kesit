@@ -3,8 +3,8 @@ import { hint, run } from './keys';
 import { PEAKS_PER_SEC, media } from './media';
 import {
   Clip, MediaRef, STILL_SECONDS, Sequence, Track, carve, clipById, clipEnd, envelope, formatTimecode, headSpan, keyFrames,
-  mediaFrames, placeMedia, seqEnd, shiftFrom, splitAt, stepOf, tailSpan, trackById, tracksOf, trimHead, trimRoom,
-  withLinked,
+  mediaFrames, neighbour, placeMedia, rippleRoom, seqEnd, shiftFrom, splitAt, stepOf, tailSpan, trackById, tracksOf,
+  trimHead, trimRoom, withLinked,
 } from './model';
 import { player } from './player';
 import { setSetting, settings } from './settings';
@@ -26,7 +26,7 @@ type Drag =
   | { kind: 'scrub' }
   | { kind: 'marquee'; x0: number; y0: number; x1: number; y1: number; add: boolean }
   | { kind: 'move'; ids: Set<string>; grab: string; x0: number; y0: number; moved: boolean }
-  | { kind: 'trim'; ids: Set<string>; grab: string; edge: 'l' | 'r'; ripple: boolean; x0: number }
+  | { kind: 'trim'; ids: Set<string>; grab: string; edge: 'l' | 'r'; mode: 'plain' | 'ripple' | 'roll'; x0: number }
   | { kind: 'slip'; ids: Set<string>; x0: number }
   | { kind: 'fade'; id: string; side: 'in' | 'out'; x0: number };
 
@@ -112,7 +112,7 @@ class Timeline {
     });
     this.toolbar.replaceChildren(
       this.timecode,
-      h('div', { class: 'group' }, tool('select', 'select'), tool('razor', 'razor'), tool('ripple', 'ripple'), tool('slip', 'slip')),
+      h('div', { class: 'group' }, tool('select', 'select'), tool('razor', 'razor'), tool('ripple', 'ripple'), tool('roll', 'roll'), tool('slip', 'slip')),
       h('div', { class: 'group' }, cmd('view.snap', 'snap', settings.snapping ? 'active' : ''), cmd('edit.split', 'split')),
       h('div', { class: 'group' }, cmd('clip.addTitle', 'title'), cmd('clip.videoTransition', 'transition')),
       h('div', { class: 'spacer' }),
@@ -179,7 +179,12 @@ class Timeline {
     });
   }
 
-  zoomBy(factor: number, anchorX = this.width / 2): void {
+  /** Zooms around a point of the view: the mouse when given, else the playhead, else the middle. */
+  zoomBy(factor: number, anchorX?: number): void {
+    if (anchorX === undefined) {
+      const playhead = player.frame * this.pxPerFrame - this.scrollX;
+      anchorX = playhead >= 0 && playhead <= this.width ? playhead : this.width / 2;
+    }
     const frame = (anchorX + this.scrollX) / this.pxPerFrame;
     this.pxPerFrame = clamp(this.pxPerFrame * factor, MIN_PPF, MAX_PPF);
     this.scrollX = Math.max(0, frame * this.pxPerFrame - anchorX);
@@ -244,7 +249,7 @@ class Timeline {
       if (store.tool === 'razor') cursor = 'crosshair';
       else if (hit.fade) cursor = 'pointer';
       else if (store.tool === 'slip') cursor = 'grab';
-      else if (hit.edge) cursor = 'ew-resize';
+      else if (hit.edge) cursor = store.tool === 'roll' ? 'col-resize' : 'ew-resize';
     }
     this.canvas.style.cursor = cursor;
   }
@@ -275,6 +280,9 @@ class Timeline {
     e.preventDefault();
     if (e.ctrlKey || e.altKey) {
       this.zoomBy(Math.exp(-e.deltaY * 0.0015), this.pos(e).x);
+    } else if (e.shiftKey) {
+      // Up and down through the tracks when they do not all fit.
+      this.canvas.parentElement!.scrollTop += e.deltaY || e.deltaX;
     } else {
       this.scrollX = Math.max(0, this.scrollX + (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY));
       this.invalidate();
@@ -319,7 +327,9 @@ class Timeline {
     if (hit.edge) {
       if (!store.selection.has(clip.id)) store.select(group);
       store.begin();
-      this.drag = { kind: 'trim', ids: group, grab: clip.id, edge: hit.edge, ripple: store.tool === 'ripple' || e.ctrlKey, x0: x };
+      const roll = store.tool === 'roll' || (store.tool === 'ripple' && e.ctrlKey);
+      const mode = roll ? 'roll' : store.tool === 'ripple' || e.ctrlKey ? 'ripple' : 'plain';
+      this.drag = { kind: 'trim', ids: group, grab: clip.id, edge: hit.edge, mode, x0: x };
       return;
     }
     if (e.shiftKey) {
@@ -440,37 +450,64 @@ class Timeline {
     if (!grab) return;
     const left = d.edge === 'l';
     const edge = left ? grab.start : clipEnd(grab);
+    const room = (c: Clip) => trimRoom(c, mediaFrames(mediaRef(c.media), s.fps));
+    // A roll moves the cut itself: the clip on the other side of it gives or takes the same frames.
+    const partner = (c: Clip) => {
+      const other = d.mode === 'roll' ? neighbour(s, c, left ? -1 : 1) : undefined;
+      return other && !d.ids.has(other.id) ? other : undefined;
+    };
     let df = this.snapFrame(edge + Math.round(dx / this.pxPerFrame), s, d.ids) - edge;
     let lo = -Infinity;
     let hi = Infinity;
     for (const c of clips) {
       const others = s.clips.filter((o) => o.track === c.track && !d.ids.has(o.id));
-      const room = trimRoom(c, mediaFrames(mediaRef(c.media), s.fps));
+      const own = room(c);
+      const other = partner(c);
       if (left) {
-        lo = Math.max(lo, -room.head);
+        lo = Math.max(lo, -own.head);
         hi = Math.min(hi, c.len - 1);
-        if (!d.ripple) {
+        if (other) {
+          lo = Math.max(lo, 1 - other.len);
+          hi = Math.min(hi, room(other).tail);
+        } else if (d.mode !== 'ripple') {
           const prevEnd = Math.max(0, ...others.filter((o) => clipEnd(o) <= c.start).map(clipEnd));
           lo = Math.max(lo, prevEnd - c.start);
         }
       } else {
         lo = Math.max(lo, 1 - c.len);
-        hi = Math.min(hi, room.tail);
-        if (!d.ripple) {
+        hi = Math.min(hi, own.tail);
+        if (other) {
+          lo = Math.max(lo, -room(other).head);
+          hi = Math.min(hi, other.len - 1);
+        } else if (d.mode !== 'ripple') {
           const nextStart = Math.min(Infinity, ...others.filter((o) => o.start >= clipEnd(c)).map((o) => o.start));
           hi = Math.min(hi, nextStart - clipEnd(c));
         }
       }
     }
-    df = clamp(df, lo, hi);
     const oldEnd = clipEnd(grab);
-    for (const c of clips) {
-      if (left) trimHead(c, df, !d.ripple);
-      else c.len += df;
+    if (d.mode === 'ripple') {
+      // Later clips follow the trimmed end; the trim stops where they would run into a clip that stays.
+      const shift = rippleRoom(s, d.ids, oldEnd);
+      lo = Math.max(lo, left ? -shift.max : shift.min);
+      hi = Math.min(hi, left ? -shift.min : shift.max);
+    }
+    df = clamp(df, lo, Math.max(lo, hi));
+    const fitFades = (c: Clip) => {
       c.fadeIn = Math.min(c.fadeIn, c.len);
       c.fadeOut = Math.min(c.fadeOut, c.len - c.fadeIn);
+    };
+    for (const c of clips) {
+      const other = partner(c);
+      if (left) trimHead(c, df, d.mode !== 'ripple');
+      else c.len += df;
+      fitFades(c);
+      if (!other) continue;
+      if (left) other.len += df;
+      else trimHead(other, df, true);
+      fitFades(other);
     }
-    if (d.ripple) shiftFrom(s, oldEnd, left ? -df : df, d.ids);
+    if (d.mode === 'ripple') shiftFrom(s, oldEnd, left ? -df : df, d.ids);
   }
 
   private applySlip(s: Sequence, ids: Set<string>, dx: number): void {
@@ -519,7 +556,7 @@ class Timeline {
     this.invalidate();
   }
 
-  mediaDrop(clientX: number, clientY: number, ref: MediaRef): boolean {
+  mediaDrop(clientX: number, clientY: number, ref: MediaRef, insert = false): boolean {
     const target = this.dropTarget(clientX, clientY, ref);
     this.ghost = null;
     this.snapLine = null;
@@ -527,7 +564,7 @@ class Timeline {
     if (!target) return false;
     let ids: string[] = [];
     store.edit((s) => {
-      ids = placeMedia(s, { media: ref, frame: target.frame, videoTrack: target.video, audioTrack: target.audio });
+      ids = placeMedia(s, { media: ref, frame: target.frame, videoTrack: target.video, audioTrack: target.audio, insert });
     });
     store.select(ids);
     return true;
