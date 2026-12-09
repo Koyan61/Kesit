@@ -1,112 +1,151 @@
-# Kesit
+<p align="center">
+  <img src="src-tauri/icons/128x128.png" width="96" alt="Kesit icon">
+</p>
 
-A small, fast video editor for cutting trailers and project videos. Version 0.1.0.
+<h1 align="center">Kesit</h1>
 
-*Türkçe açıklama aşağıda.*
+<p align="center">
+  <b>The small, fast video editor. Cut trailers, clips and videos on your own computer: no subscription, no account, no watermark.</b>
+</p>
 
-![Kesit with the dark theme](docs/screenshot-dark.png)
+<p align="center">
+  <a href="https://github.com/Koyan61/Kesit/tags"><img alt="Latest version" src="https://img.shields.io/github/v/tag/Koyan61/Kesit?label=version"></a>
+  <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4">
+  <img alt="Size 4 MB" src="https://img.shields.io/badge/size-4%20MB-success">
+  <a href="LICENSE"><img alt="License: PolyForm Shield 1.0.0" src="https://img.shields.io/badge/license-PolyForm%20Shield-blue"></a>
+</p>
 
-## What it does
+![Kesit in dark mode: media on the left, the preview in the middle, and a timeline with video, image and audio clips](docs/screenshot-dark.png)
 
-- Imports video, audio and still images. Files the built-in decoder cannot read (ProRes, AVI, numbered PNG or EXR sequences and others) are converted once through FFmpeg and cached.
-- Multi-track timeline with linked video and audio, overwrite placement, snapping, and four tools: Select, Razor, Ripple and Slip.
-- Real-time preview with audio, frame stepping and J/K/L shuttle.
-- Per-clip scale, position, opacity and volume.
-- Export to MP4 (H.264 or H.265, AAC) using the graphics card's encoder, with presets for YouTube 4K, YouTube 1080p and Steam trailers.
-- Undo and redo, project files (`.kesit`), autosave and crash recovery.
-- Dark and light themes, English and Turkish, and every keyboard shortcut can be changed.
+## Edit video without the weight. For free.
 
-## Requirements
+Kesit gives you a real editing timeline in a 4 MB program. It opens in a moment, plays your footage smoothly, and exports
+with your graphics card. No sign-in, no trial that runs out, no watermark on your videos. Your footage never leaves your
+computer.
 
-- Windows 10 or 11 with the WebView2 runtime (part of Windows 11).
-- [FFmpeg](https://ffmpeg.org) on the `PATH`, for formats that need conversion. Editing MP4, MOV (H.264/H.265), WebM, WAV, MP3 and images works without it.
+| | |
+|---|---|
+| ✂️ **Cut and trim** | Split clips with the razor, drag an edge to trim, and close gaps in one move. Clips snap to each other and to the playhead, so cuts land exactly where you want them. |
+| 🎞️ **Layer your tracks** | Stack video, images and sound on as many tracks as you need. Video and its sound stay linked and move together, until you choose to separate them. |
+| ▶️ **See it as you work** | Smooth real-time preview with sound. Step frame by frame, or shuttle backward and forward with J, K and L. |
+| 📥 **Open what you have** | MP4, MOV, WebM, MP3, WAV, PNG and JPG open directly. ProRes, AVI and numbered image sequences from Blender or Unreal Engine are converted for you (with [FFmpeg](https://ffmpeg.org) installed). |
+| 🚀 **Export fast** | Ready-made settings for YouTube 4K, YouTube 1080p and Steam trailers. Your graphics card does the encoding: a 19-second 1080p test timeline exported in under 5 seconds on a mid-range card. |
+| 🎚️ **Adjust every clip** | Size, position, opacity and volume for each clip, so a logo sits in the corner and the music sits under the voice. |
+| 💾 **Keep your work safe** | Undo and redo for every edit. Your project is saved in the background every 30 seconds and comes back after a crash. |
+| 🎨 **Made to be comfortable** | Light and dark mode, English and Turkish, and the keyboard shortcuts editors already know. Every shortcut can be changed. |
 
-## Default shortcuts
+## Why Kesit?
+
+- **Free, for good.** No price, no subscription, no ads, no watermark. Free for everyone: at home, at school and at work.
+- **Private.** Nothing is uploaded. No account, no tracking.
+- **Small.** The whole program is about 4 MB. It uses the browser engine already built into Windows (WebView2), so it doesn't ship one of its own.
+- **Fast.** Your graphics card decodes and encodes the video, for the preview and for the export.
+- **Familiar.** The tools and shortcuts work the way they do in professional editors, so there is little to relearn.
+- **Open source code.** All the code is here. Read it, change it, share it (see [License](#license)).
+
+## What it does today, and what comes next
+
+Kesit is young. Version 0.1.0 is the core editor: import, timeline, preview and export.
+
+| ✅ In this version | 🔜 Coming next |
+|---|---|
+| Import, multi-track timeline, cut, trim, ripple and slip | Titles and text |
+| Real-time preview with sound | Transitions and fades |
+| Scale, position, opacity and volume per clip | Keyframe animation |
+| MP4 export (H.264 or H.265) with presets | Speed changes, reverse and freeze frames |
+| Projects, autosave, themes, two languages, custom shortcuts | Colour correction and LUTs |
+
+## Get started
+
+There is no ready-made download yet, so for now Kesit is built from its source code. You need
+[Node.js](https://nodejs.org) 20 or newer, [Rust](https://rustup.rs) and the Visual Studio C++ build tools.
+
+```
+npm install
+npm run tauri build -- --no-bundle
+```
+
+The program is then at `src-tauri/target/release/kesit.exe`. Run it from anywhere: there is nothing to install.
+
+1. Bring in your files with **Import** (Ctrl+I), or drag them onto the window.
+2. Drag a file from the Media list onto the timeline, or double-click it to add it at the playhead.
+3. Cut with the **Razor** (C), trim by dragging a clip's edge, and move clips by dragging them.
+4. Press **Space** to play.
+5. **Export** (Ctrl+M), pick a preset, and choose where to save the video.
+
+## Keyboard shortcuts
 
 | Action | Key | Action | Key |
 |---|---|---|---|
 | Play / pause | Space | Select tool | V |
-| Shuttle reverse / stop / forward | J / K / L | Razor tool | C |
+| Shuttle backward / stop / forward | J / K / L | Razor tool | C |
 | Previous / next frame | ← / → | Ripple tool | B |
-| Previous / next edit | ↑ / ↓ | Slip tool | Y |
-| Mark in / out | I / O | Snap | S |
-| Split at playhead | Ctrl+K | Zoom in / out / fit | = / - / \ |
-| Ripple trim start / end to playhead | Q / W | Add selected media to timeline | . |
-| Delete / ripple delete | Del / Shift+Del | Import / export | Ctrl+I / Ctrl+M |
+| Previous / next cut | ↑ / ↓ | Slip tool | Y |
+| Mark in / out | I / O | Snap on or off | S |
+| Split at the playhead | Ctrl+K | Zoom in / out / fit | = / - / \ |
+| Trim start / end to the playhead | Q / W | Add selected media to the timeline | . |
+| Delete / delete and close the gap | Del / Shift+Del | Import / export | Ctrl+I / Ctrl+M |
 
-Shortcuts follow the physical key position, so they are the same on a Turkish Q keyboard. Change them in Settings.
+Shortcuts follow the position of the key, not the letter printed on it, so they are in the same place on every keyboard
+layout. Change any of them in **Settings** (Ctrl+,).
 
-Mouse: drag a clip to move it, drag its edge to trim (hold Ctrl for a ripple trim), hold Alt to work on one half of a linked pair, Shift+click to add to the selection, wheel to scroll, Ctrl+wheel to zoom.
+**Mouse:** hold Ctrl while trimming to close the gap as you go, hold Alt to move a video clip without its sound,
+Shift+click to select more clips, scroll to move along the timeline, and Ctrl+scroll to zoom.
 
-## Build from source
+## System requirements
 
-Needs Node.js 20 or newer, Rust (stable, MSVC) and the Visual Studio C++ build tools.
+| | |
+|---|---|
+| System | Windows 10 or 11, 64-bit |
+| Needs | Microsoft Edge WebView2 Runtime: already part of Windows 11 and updated Windows 10. |
+| Optional | [FFmpeg](https://ffmpeg.org) on the `PATH`, for ProRes, AVI, image sequences and other formats that need converting. |
+| Disk | About 4 MB for the program. Converted copies of media are cached in `%LOCALAPPDATA%\com.bakkal.kesit`. |
 
-```
-npm install
-npm run tauri dev      # run with live reload
-npm run tauri build    # installer in src-tauri/target/release/bundle
-```
+## Good to know
 
-`npm run dev` alone serves the interface in a browser at `http://localhost:1420`; file dialogs and FFmpeg conversion only work in the desktop app.
+- Kesit never changes your original files. A project file (`.kesit`) only remembers where they are, so keep them in place.
+- Playing backward is silent, and slower than real time on some files.
+- A single EXR, TGA or TIFF picture cannot be imported yet. Numbered sequences of them can.
+- Image sequences lose their transparency when they are converted. PNG pictures keep theirs.
 
-The version number lives in `src-tauri/Cargo.toml`. The app and the installer read it from there.
+## Versions
 
-## Credits
+Kesit uses [Semantic Versioning](https://semver.org/): **MAJOR.MINOR.PATCH**.
+A new feature raises the middle number (0.**2**.0), a fix the last one (0.1.**1**).
+Your version is shown under **Menu → About**.
 
-Made by BAKKAL. Third-party software is listed in [THIRD-PARTY.md](THIRD-PARTY.md).
+## Help and contributing
+
+Found a bug or have an idea? [Open an issue](https://github.com/Koyan61/Kesit/issues).
+How the program is built is described in the [developer notes](DevNotes/architecture.md). To work on the code, run
+`npm run tauri dev` for a version that reloads as you edit.
 
 ## License
 
-Kesit is free to use, at home, at school and at work. The source code is available under the
-[PolyForm Shield License 1.0.0](LICENSE): read it, change it and share it for any purpose except offering a competing product.
+Copyright (c) 2026 BAKKAL. Kesit is released under the [PolyForm Shield License 1.0.0](LICENSE).
 
----
+| ✅ You may | ❌ You may not |
+|---|---|
+| Use Kesit for free, for anything: at home, at school, at work, in a company | Sell Kesit, or a changed version of it |
+| Publish and earn money from the videos you make with it | Release Kesit, or a changed version, as your own video editor or service |
+| Change the code and make your own version for yourself or your organisation | Remove BAKKAL's name, the copyright notice or the license |
+| Share copies of Kesit, with this license and credit to BAKKAL | |
 
-# Kesit (Türkçe)
+When you share Kesit or a version of it, include the [LICENSE](LICENSE) file with its "Required Notice" line naming
+BAKKAL. For anything the license doesn't allow, ask the author by [opening an issue](https://github.com/Koyan61/Kesit/issues).
 
-Fragman ve proje videoları kesmek için küçük ve hızlı bir video düzenleyici. Sürüm 0.1.0.
+### Credits and licenses
 
-![Açık tema ve Türkçe arayüz](docs/screenshot-light-tr.png)
+These components keep their own licenses, which allow this use. Kesit's own license covers only Kesit's own code.
+The full list is in [THIRD-PARTY.md](THIRD-PARTY.md).
 
-## Neler yapar
+| Component | License | Use |
+|---|---|---|
+| [Tauri](https://tauri.app) | MIT / Apache-2.0 | The Windows program and its dialogs |
+| [Mediabunny](https://mediabunny.dev) | MPL-2.0 | Reads, decodes, encodes and writes media files |
+| [Lucide](https://lucide.dev) | ISC | Interface icons |
+| [FFmpeg](https://ffmpeg.org) | LGPL / GPL | Converts formats; a separate program, not included |
+| App icon | Drawn for Kesit, same license as Kesit | Interface |
 
-- Video, ses ve görüntü dosyalarını içe aktarır. Yerleşik çözücünün okuyamadığı dosyalar (ProRes, AVI, numaralı PNG veya EXR dizileri ve diğerleri) FFmpeg ile bir kez dönüştürülür ve önbelleğe alınır.
-- Bağlı video ve ses klipleri, üzerine yazarak yerleştirme, yakalama ve dört araç içeren çok izli zaman çizelgesi: Seçim, Jilet, Kaydırarak kırp ve İçeriği kaydır.
-- Sesli gerçek zamanlı önizleme, kare kare ilerleme ve J/K/L ile sarma.
-- Her klip için ölçek, konum, opaklık ve ses düzeyi.
-- Ekran kartının kodlayıcısıyla MP4 (H.264 veya H.265, AAC) dışa aktarma; YouTube 4K, YouTube 1080p ve Steam fragmanı için hazır ayarlar.
-- Geri al ve yinele, proje dosyaları (`.kesit`), otomatik kayıt ve çökme sonrası kurtarma.
-- Koyu ve açık tema, İngilizce ve Türkçe; tüm klavye kısayolları değiştirilebilir.
-
-## Gereksinimler
-
-- WebView2 çalışma zamanı kurulu Windows 10 veya 11 (Windows 11'de hazır gelir).
-- Dönüştürme gerektiren biçimler için `PATH` üzerinde [FFmpeg](https://ffmpeg.org). MP4, MOV (H.264/H.265), WebM, WAV, MP3 ve görüntüler FFmpeg olmadan da düzenlenir.
-
-## Varsayılan kısayollar
-
-Kısayollar yukarıdaki tabloyla aynıdır ve tuşun klavyedeki yerine göre çalışır; Türkçe Q klavyede de değişmez. Ayarlar bölümünden değiştirilebilir.
-
-Fare: klibi taşımak için sürükleyin, kırpmak için kenarından sürükleyin (boşluğu kapatarak kırpmak için Ctrl basılı tutun), bağlı çiftin tek yarısıyla çalışmak için Alt basılı tutun, seçime eklemek için Shift+tık, kaydırmak için tekerlek, yakınlaştırmak için Ctrl+tekerlek.
-
-## Kaynaktan derleme
-
-Node.js 20 veya üstü, Rust (stable, MSVC) ve Visual Studio C++ derleme araçları gerekir.
-
-```
-npm install
-npm run tauri dev      # canlı yenilemeyle çalıştırır
-npm run tauri build    # kurulum dosyası: src-tauri/target/release/bundle
-```
-
-Sürüm numarası `src-tauri/Cargo.toml` dosyasındadır; uygulama ve kurulum dosyası oradan okur.
-
-## Emeği geçenler
-
-Yapan: BAKKAL. Kullanılan üçüncü taraf yazılımlar [THIRD-PARTY.md](THIRD-PARTY.md) dosyasında listelenir.
-
-## Lisans
-
-Kesit'i evde, okulda ve işte ücretsiz kullanabilirsiniz. Kaynak kodu
-[PolyForm Shield License 1.0.0](LICENSE) ile sunulur: rakip bir ürün sunmak dışında her amaçla okuyabilir, değiştirebilir ve paylaşabilirsiniz.
+Kesit is an independent project. It is not affiliated with or endorsed by Adobe, Bytedance or any other maker of video
+editors.
