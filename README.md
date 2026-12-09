@@ -9,7 +9,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Koyan61/Kesit/tags"><img alt="Latest version" src="https://img.shields.io/github/v/tag/Koyan61/Kesit?label=version"></a>
+  <a href="https://github.com/Koyan61/Kesit/releases/latest/download/Kesit.exe"><b>⬇ Download Kesit for Windows</b></a>
+  &nbsp;·&nbsp; <a href="https://github.com/Koyan61/Kesit/releases">All versions</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Koyan61/Kesit/releases/latest"><img alt="Latest version" src="https://img.shields.io/github/v/release/Koyan61/Kesit?label=version"></a>
   <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4">
   <img alt="Size 4 MB" src="https://img.shields.io/badge/size-4%20MB-success">
   <a href="LICENSE"><img alt="License: PolyForm Shield 1.0.0" src="https://img.shields.io/badge/license-PolyForm%20Shield-blue"></a>
@@ -65,15 +70,11 @@ a trailer needs: titles, transitions, keyframes, speed and colour.
 
 ## Get started
 
-There is no ready-made download yet, so for now Kesit is built from its source code. You need
-[Node.js](https://nodejs.org) 20 or newer, [Rust](https://rustup.rs) and the Visual Studio C++ build tools.
+1. **[Download Kesit.exe](https://github.com/Koyan61/Kesit/releases/latest/download/Kesit.exe).**
+2. Double-click it. There is nothing to install.
+   Windows may say "Windows protected your PC" because the program isn't code-signed: click **More info**, then **Run anyway**.
 
-```
-npm install
-npm run tauri build -- --no-bundle
-```
-
-The program is then at `src-tauri/target/release/kesit.exe`. Run it from anywhere: there is nothing to install.
+Then, in the program:
 
 1. Bring in your files with **Import** (Ctrl+I), or drag them onto the window.
 2. Drag a file from the Media list onto the timeline, or double-click it to add it at the playhead.
@@ -133,13 +134,22 @@ the top corners of a sound clip to fade it in and out.
 
 Kesit uses [Semantic Versioning](https://semver.org/): **MAJOR.MINOR.PATCH**.
 A new feature raises the middle number (0.**2**.0), a fix the last one (0.1.**1**).
-Your version is shown under **Menu → About**.
+Your version is shown under **Menu → About**. Every version can be downloaded from
+**[Releases](https://github.com/Koyan61/Kesit/releases)**.
 
 ## Help and contributing
 
 Found a bug or have an idea? [Open an issue](https://github.com/Koyan61/Kesit/issues).
-How the program is built is described in the [developer notes](DevNotes/architecture.md). To work on the code, run
-`npm run tauri dev` for a version that reloads as you edit.
+How the program is built is described in the [developer notes](DevNotes/architecture.md).
+
+To build Kesit yourself you need [Node.js](https://nodejs.org) 20 or newer, [Rust](https://rustup.rs) and the Visual
+Studio C++ build tools:
+
+```
+npm install
+npm run tauri dev                     # a version that reloads as you edit
+npm run tauri build -- --no-bundle    # the program, at src-tauri/target/release/kesit.exe
+```
 
 ## License
 
