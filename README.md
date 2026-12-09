@@ -4,6 +4,8 @@ A small, fast video editor for cutting trailers and project videos. Version 0.1.
 
 *Türkçe açıklama aşağıda.*
 
+![Kesit with the dark theme](docs/screenshot-dark.png)
+
 ## What it does
 
 - Imports video, audio and still images. Files the built-in decoder cannot read (ProRes, AVI, numbered PNG or EXR sequences and others) are converted once through FFmpeg and cached.
@@ -59,6 +61,8 @@ Made by BAKKAL. Third-party software is listed in [THIRD-PARTY.md](THIRD-PARTY.m
 # Kesit (Türkçe)
 
 Fragman ve proje videoları kesmek için küçük ve hızlı bir video düzenleyici. Sürüm 0.1.0.
+
+![Açık tema ve Türkçe arayüz](docs/screenshot-light-tr.png)
 
 ## Neler yapar
 
