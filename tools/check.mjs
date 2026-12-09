@@ -31,6 +31,10 @@ function makeMedia() {
     if (existsSync(`${MEDIA}/${name}`)) continue;
     execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', video, '-f', 'lavfi', '-i', audio, ...encode, `${MEDIA}/${name}`], { timeout: 120_000 });
   }
+  if (!existsSync(`${MEDIA}/uhd.mp4`)) {
+    execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=3840x2160:r=30:d=2', '-f', 'lavfi', '-i', 'sine=f=600:r=48000:d=2',
+      ...encode, `${MEDIA}/uhd.mp4`], { timeout: 180_000 });
+  }
   if (!existsSync(`${MEDIA}/turned.mp4`)) {
     execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-display_rotation', '90', '-i', `${MEDIA}/pattern.mp4`, '-c', 'copy', `${MEDIA}/turned.mp4`], { timeout: 120_000 });
   }
@@ -102,10 +106,10 @@ await ev(`
       o.getContext('2d').drawImage(c, 0, 0);
       return o.toDataURL('image/png');
     },
-    async export(path, width = ${W}, height = ${H}) {
+    async export(path, width = ${W}, height = ${H}, codec = 'avc', bitrate = 20e6) {
       const seq = structuredClone(K.store.seq);
       const t0 = performance.now();
-      const ok = await K.exportVideo(seq, { path, width, height, bitrate: 20e6, codec: 'avc', from: 0, to: K.model.seqEnd(seq) }, () => {}, () => false);
+      const ok = await K.exportVideo(seq, { path, width, height, bitrate, codec, from: 0, to: K.model.seqEnd(seq) }, () => {}, () => false);
       return { ok, ms: Math.round(performance.now() - t0), frames: K.model.seqEnd(seq) };
     },
   };
@@ -113,6 +117,7 @@ await ev(`
 `);
 
 const results = [];
+let skipped = 0;
 function check(name, pass, detail = '') {
   results.push({ name, pass });
   console.log(`${pass ? 'PASS' : 'FAIL'}  ${name}${detail ? `  [${detail}]` : ''}`);
@@ -187,26 +192,91 @@ const db = (v) => (20 * Math.log10(Math.max(v, 1e-9))).toFixed(1);
 
 const FILES = Object.fromEntries(['ramp.mp4', 'red.mp4', 'blue.mp4', 'pattern.mp4', 'turned.mp4'].map((n) => [n, `${MEDIA}/${n}`]));
 
-async function scenario(name, build, frames) {
+async function scenario(name, build, frames, o = {}) {
+  const { width = W, height = H, codec = 'avc', bitrate = 20e6, files = FILES, floor = 30 } = o;
   console.log(`\n== ${name}`);
-  const status = await ev(`return await __t.reset(${JSON.stringify(FILES)});`);
+  const status = await ev(`return await __t.reset(${JSON.stringify(files)});`);
   if (!status.every((s) => s[1] === 'ready')) throw new Error(`media not ready: ${JSON.stringify(status)}`);
   await ev(build);
   const previews = {};
   for (const f of frames) previews[f] = await previewFrame(name, f);
   const file = `${OUT}/${name}.mp4`;
-  const info = await ev(`return await __t.export(${JSON.stringify(file)});`);
+  const info = await ev(`return await __t.export(${JSON.stringify(file)}, ${width}, ${height}, '${codec}', ${bitrate});`);
   console.log(`   exported ${info.frames} frames in ${info.ms} ms`);
   const exported = {};
   for (const f of frames) {
     exported[f] = exportFrame(file, f);
     const p = psnr(previews[f], exported[f]);
-    check(`${name}: frame ${f} preview matches export`, p >= 30, `PSNR ${p.toFixed(1)} dB`);
+    check(`${name}: frame ${f} preview matches export`, p >= floor, `PSNR ${p.toFixed(1)} dB`);
   }
-  return { previews, exported, file, audio: () => audioOf(file) };
+  return { previews, exported, file, info, audio: () => audioOf(file) };
+}
+
+/** What FFprobe says about an exported file. */
+function probe(file) {
+  const data = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-count_frames', '-show_entries',
+    'stream=codec_type,codec_name,width,height,nb_read_frames,avg_frame_rate:format=duration,bit_rate', '-of', 'json', file]).toString());
+  const video = data.streams.find((x) => x.codec_type === 'video');
+  const audio = data.streams.find((x) => x.codec_type === 'audio');
+  return { video, audio, seconds: Number(data.format.duration), mbps: Number(data.format.bit_rate) / 1e6 };
+}
+
+/** One project that uses every part of the renderer, for checking a codec or a frame size. */
+const MIXED = `
+  const t = __t, s = kesit.store.seq.height / 720;
+  const title = { ...kesit.model.defaultTitle('EXPORT', kesit.store.seq.height), size: 150 * s, color: '#ffd400', outline: 6 * s, shadow: 10 * s };
+  const k = (pairs) => pairs.map(([f, v]) => ({ f, v, ease: 'ease' }));
+  t.put(t.clip('v1', SOURCE, 0, 30, { exposure: 0.3, saturation: 120 }),
+        t.clip('v1', 'pattern.mp4', 30, 30, { transIn: { kind: 'dissolve', len: 20 }, blur: 8 * s, lut: ${JSON.stringify(`${MEDIA}/swap.cube`)} }),
+        t.clip('v2', '', 0, 60, { title, y: 200 * s, keys: { x: k([[0, -300 * s], [60, 300 * s]]), rotation: k([[0, -8], [60, 8]]) }, transOut: { kind: 'dissolve', len: 10 } }),
+        t.clip('a1', 'pattern.mp4', 0, 60, { fadeIn: 15, fadeOut: 15 }));
+`;
+
+function checkFile(name, r, width, height, codec) {
+  const p = probe(r.file);
+  check(`${name}: the file is ${codec} at ${width}x${height}`, p.video?.codec_name === codec && p.video.width === width && p.video.height === height, `${p.video?.codec_name} ${p.video?.width}x${p.video?.height}`);
+  check(`${name}: all 60 frames at 30 fps, two seconds long`, Number(p.video.nb_read_frames) === 60 && p.video.avg_frame_rate === '30/1' && Math.abs(p.seconds - 2) < 0.06, `${p.video.nb_read_frames} frames, ${p.video.avg_frame_rate}, ${p.seconds.toFixed(2)} s, ${p.mbps.toFixed(1)} Mbit/s`);
+  const a = r.audio();
+  const level = (t) => tone(a, 600, t - 0.02, t + 0.02);
+  check(`${name}: sound is there and fades as set`, p.audio && level(1.0) > 0.05 && Math.abs(level(0.25) / level(1.0) - 0.5) < 0.08 && level(1.97) < level(1.0) * 0.15, `${p.audio?.codec_name}, ${db(level(1.0))} dB at 1 s, ${(level(0.25) / level(1.0)).toFixed(2)}x at 0.25 s`);
+  // The LUT swaps red and blue, so the pattern's second half must differ strongly from its plain look.
+  check(`${name}: the title is drawn`, (() => { let n = 0; const b = r.exported[5]; for (let i = 0; i < b.length; i += 3) if (b[i] > 215 && b[i + 1] > 170 && b[i + 2] < 70) n++; return n; })() > 3000);
+}
+
+/** Whether the web view on this computer has an H.265 encoder for a frame size. Many do not. */
+async function hasHevc(width, height) {
+  const ok = await ev(`
+    for (const level of ['L93', 'L120', 'L123', 'L150', 'L153', 'L156']) {
+      const config = { codec: 'hvc1.1.6.' + level + '.B0', width: ${width}, height: ${height}, bitrate: 12e6, framerate: 30, hardwareAcceleration: 'prefer-hardware' };
+      if ((await VideoEncoder.isConfigSupported(config).catch(() => null))?.supported) return true;
+    }
+    return false;
+  `);
+  if (!ok) {
+    skipped++;
+    console.log(`SKIP  H.265 at ${width}x${height}: this computer's web view has no H.265 encoder`);
+  }
+  return ok;
 }
 
 const scenarios = {
+  async hevc() {
+    if (!(await hasHevc(W, H))) return;
+    const r = await scenario('hevc', `const SOURCE = 'ramp.mp4';${MIXED}`, [5, 30, 45], { codec: 'hevc', bitrate: 12e6 });
+    checkFile('hevc', r, W, H, 'hevc');
+  },
+
+  /** A 3840x2160 sequence with a 4K source, at the YouTube 4K preset's bitrate, in both codecs. */
+  async uhd() {
+    const files = { 'uhd.mp4': `${MEDIA}/uhd.mp4`, 'pattern.mp4': `${MEDIA}/pattern.mp4` };
+    const build = `kesit.store.edit((q) => { q.width = 3840; q.height = 2160; }); const SOURCE = 'uhd.mp4';${MIXED}`;
+    for (const [codec, name] of [['avc', 'h264'], ['hevc', 'hevc']]) {
+      if (codec === 'hevc' && !(await hasHevc(3840, 2160))) continue;
+      const r = await scenario(`uhd-${name}`, build, [5, 30, 45], { width: 3840, height: 2160, codec, bitrate: 45e6, files, floor: 28 });
+      checkFile(`uhd-${name}`, r, 3840, 2160, name);
+    }
+  },
+
   async titles() {
     const r = await scenario('titles', `
       const t = __t;
@@ -682,6 +752,6 @@ for (const [name, run] of Object.entries(scenarios)) {
   }
 }
 const failed = results.filter((r) => !r.pass);
-console.log(`\n${results.length - failed.length} passed, ${failed.length} failed`);
+console.log(`\n${results.length - failed.length} passed, ${failed.length} failed${skipped ? `, ${skipped} skipped` : ''}`);
 ws.close();
 process.exitCode = failed.length ? 1 : 0;

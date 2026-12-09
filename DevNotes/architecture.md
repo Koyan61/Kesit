@@ -121,6 +121,14 @@ has no defaults for them: Ctrl+Shift+F freeze frame, Alt+Left/Right previous and
   efficient than x264: 4K 45/68 Mbit/s, 1080p 12/18 Mbit/s (up to 30 fps / above). Steam re-encodes uploads, so
   its preset is simply generous: 20/30 Mbit/s.
 - Browser test (2026-12-09): 300 frames of 720p with two video layers and three audio clips exported in 2.2 s.
+- 4K (2026-12-09, `check.mjs uhd`): a 3840x2160 sequence with a 4K source, title, dissolve, blur and LUT exported as
+  H.264 at the YouTube 4K bitrate: 60 frames in about 2.5 s on a Radeon RX 6600, frames and sound match the preview.
+- H.265 depends on the computer. On the development machine (WebView2 158, Radeon RX 6600) the web view supports no
+  H.265 encoder configuration at any size, with or without hardware acceleration, so an H.265 file has never been
+  made by Kesit there and that path is untested. Windows' own Media Foundation H.265 encoder fails there too
+  (`ffmpeg -c:v hevc_mf`), while AMD's encoder works through FFmpeg (`hevc_amf`). The export dialog asks
+  `canEncode()` first and answers "This computer cannot encode that size with the chosen codec" (checked through
+  the real dialog). If H.265 must work everywhere, the way is to encode H.264 as now and let FFmpeg convert it.
 
 ## Timeline (`src/timeline.ts`, `src/model.ts`)
 
@@ -138,8 +146,14 @@ has no defaults for them: Ctrl+Shift+F freeze frame, Alt+Left/Right previous and
   projects in the app, saves preview frames, exports MP4 files and compares them: every exported frame against the
   preview frame (PSNR) and against the value it should have, and the exported sound by tone level and pitch. It also
   drives the inspector, the timeline handles and live playback. Run 2026-12-09 on 0.2.0: all checks passed.
+  The `hevc` and `uhd` scenarios skip H.265 with a SKIP line on a computer whose web view cannot encode it.
   Its clips are made by FFmpeg on the first run in `test-media/check`. `color=red` from FFmpeg decodes to
   (253, 23, 0) in the web view, not pure red, which is why the script measures against that.
+- Release build (2026-12-09, `npm run tauri build -- --no-bundle`, 3.7 MB, 0.2.0): `window.kesit` does not exist
+  there, so the script cannot run against it. It was started with the debugging port and a project set as the last
+  project: media opened, the WebGL preview drew a blurred clip, a dissolve and a rotated title, Space played, Ctrl+T
+  and undo worked, About showed 0.2.0. Export was not run in the release build (its save dialog is native), and the
+  installer (`nsis` bundle) was not built.
 - Not covered by the script: the native file dialog behind "Load LUT" (the LUT itself is loaded by path), and how
   the result looks and sounds to a person.
 - `npm run dev` + a browser covers the interface, editing, preview and export. Dev builds expose `window.kesit`.

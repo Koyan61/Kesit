@@ -123,6 +123,8 @@ the top corners of a sound clip to fade it in and out.
 - A transition between two clips uses a little footage from beyond the cut on each side. Where a clip has none left,
   its first or last frame is held instead.
 - LUT files must be 3D `.cube` files. A project remembers where the file is, like it does for media.
+- H.265 export only works where Windows has an H.265 encoder for your graphics card. Where it has none, Kesit tells
+  you when you press Export. H.264 works everywhere, up to 4K.
 - A single EXR, TGA or TIFF picture cannot be imported yet. Numbered sequences of them can.
 - Image sequences lose their transparency when they are converted. PNG pictures keep theirs.
 
