@@ -56,6 +56,11 @@ The version number lives in `src-tauri/Cargo.toml`. The app and the installer re
 
 Made by BAKKAL. Third-party software is listed in [THIRD-PARTY.md](THIRD-PARTY.md).
 
+## License
+
+Kesit is free to use, at home, at school and at work. The source code is available under the
+[PolyForm Shield License 1.0.0](LICENSE): read it, change it and share it for any purpose except offering a competing product.
+
 ---
 
 # Kesit (Türkçe)
@@ -100,3 +105,8 @@ Sürüm numarası `src-tauri/Cargo.toml` dosyasındadır; uygulama ve kurulum do
 ## Emeği geçenler
 
 Yapan: BAKKAL. Kullanılan üçüncü taraf yazılımlar [THIRD-PARTY.md](THIRD-PARTY.md) dosyasında listelenir.
+
+## Lisans
+
+Kesit'i evde, okulda ve işte ücretsiz kullanabilirsiniz. Kaynak kodu
+[PolyForm Shield License 1.0.0](LICENSE) ile sunulur: rakip bir ürün sunmak dışında her amaçla okuyabilir, değiştirebilir ve paylaşabilirsiniz.
