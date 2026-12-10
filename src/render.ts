@@ -447,11 +447,26 @@ export class Renderer {
     return a;
   }
 
-  private drawLayer(layer: Layer, view: View, target: Target | null): void {
+  /** The picture drawn so far, as the picture of an adjustment layer. */
+  private backdrop(view: View, under: Target): Picture {
+    const copy = this.snapshot(under, 'adjust');
+    const { seq, k } = view;
+    // From the sequence frame (top-left origin) to the copy (bottom-left origin, letterbox included).
+    const texMat = new Float32Array([
+      (seq.width * k) / view.width, 0, 0,
+      0, -(seq.height * k) / view.height, 0,
+      view.ox / view.width, 1 - view.oy / view.height, 1,
+    ]);
+    return { tex: copy.tex, from: null, w: seq.width, h: seq.height, texMat, seen: this.frameNo };
+  }
+
+  /** Draws one clip onto `target`. `under` is the picture below it, which an adjustment layer works on. */
+  private drawLayer(layer: Layer, view: View, target: Target | null, under: Target | null): void {
     const gl = this.gl;
     const { clip } = layer;
     const { seq, k } = view;
-    const pic = this.picture(clip, view);
+    if (clip.adjust && !under) return;
+    const pic = clip.adjust ? this.backdrop(view, under!) : this.picture(clip, view);
     if (!pic) return;
     const local = view.frame - clip.start;
     const opacity = Math.min(1, Math.max(0, valueAt(clip, 'opacity', local) / 100)) * layer.alpha;
@@ -465,14 +480,16 @@ export class Renderer {
       texMat = IDENTITY;
     }
 
-    const fit = base * (valueAt(clip, 'scale', local) / 100);
+    // An adjustment layer always covers the frame; crop and mask limit where it works.
+    const place = (prop: 'scale' | 'x' | 'y' | 'rotation', fixed: number) => (clip.adjust ? fixed : valueAt(clip, prop, local));
+    const fit = base * (place('scale', 100) / 100);
     const dw = pic.w * fit;
     const dh = pic.h * fit;
-    const angle = (valueAt(clip, 'rotation', local) * Math.PI) / 180;
+    const angle = (place('rotation', 0) * Math.PI) / 180;
     const cos = Math.cos(angle);
     const sin = Math.sin(angle);
-    const cx = view.ox + (seq.width / 2 + valueAt(clip, 'x', local)) * k;
-    const cy = view.oy + (seq.height / 2 + valueAt(clip, 'y', local)) * k;
+    const cx = view.ox + (seq.width / 2 + place('x', 0)) * k;
+    const cy = view.oy + (seq.height / 2 + place('y', 0)) * k;
     const ax = (2 * k * dw * cos) / view.width;
     const bx = (-2 * k * dh * sin) / view.width;
     const ay = (-2 * k * dw * sin) / view.height;
@@ -515,8 +532,9 @@ export class Renderer {
       gl.uniform2f(p.u.uMaskEdge, Math.max(1, clip.maskFeather / base), clip.maskInvert ? 1 : 0);
       gl.uniform2f(p.u.uSize, pic.w, pic.h);
     }
-    gl.uniform1i(p.u.uKey, clip.key ? 1 : 0);
-    if (clip.key) {
+    const key = clip.key && !clip.adjust;
+    gl.uniform1i(p.u.uKey, key ? 1 : 0);
+    if (key) {
       const rgb = parseInt(clip.keyColor.slice(1), 16);
       gl.uniform3f(p.u.uKeyColor, (rgb >> 16) / 255, ((rgb >> 8) & 255) / 255, (rgb & 255) / 255);
       gl.uniform3f(p.u.uKeyAmount, clip.keyTolerance / 100, clip.keySoftness / 100, clip.keySpill / 100);
@@ -567,13 +585,13 @@ export class Renderer {
       const mode = dest ? BLEND_MODES.indexOf(lead.blend) : 0;
       const out = mode > 0 ? this.clear(this.target('layer', width, height), view) : dest;
       if (shown.mix === null) {
-        for (const layer of shown.layers) this.drawLayer(layer, view, out);
+        for (const layer of shown.layers) this.drawLayer(layer, view, out, dest);
       } else {
         // A cross dissolve: both sides are drawn on their own, then blended onto the picture.
         const a = this.clear(this.target('mixA', width, height), view);
-        this.drawLayer(shown.layers[0], view, a);
+        this.drawLayer(shown.layers[0], view, a, dest);
         const b = this.clear(this.target('mixB', width, height), view);
-        this.drawLayer(shown.layers[1], view, b);
+        this.drawLayer(shown.layers[1], view, b, dest);
         gl.useProgram(this.mix.id);
         gl.uniform1f(this.mix.u.uMix, shown.mix);
         this.bindPair(a.tex, b.tex);
@@ -602,8 +620,8 @@ export class Renderer {
     gl.clearColor(0, 0, 0, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
 
-    // Blending needs the picture so far as a texture, so such a frame is put together off screen.
-    const offscreen = visibleClips(seq, frame).some((c) => c.blend !== 'normal');
+    // Blending and adjustment layers need the picture so far as a texture, so such a frame is put together off screen.
+    const offscreen = visibleClips(seq, frame).some((c) => c.blend !== 'normal' || c.adjust);
     const dest = offscreen ? this.clear(this.target('frame', width, height), view, 1) : null;
     this.drawTracks(view, dest);
     if (dest) {

@@ -844,6 +844,38 @@ scenarios.mask = async () => {
   check('mask: an inverted feathered ellipse cuts a soft hole', is(55, 0.25, 0.75, RED) && is(55, 0.5, 0.5, BLUE) && is(55, 0.25, 0.3, BLUE) && !is(55, 0.25 + 0.1, 0.75, RED) && !is(55, 0.25 + 0.1, 0.75, BLUE), at(e[55], 0.35, 0.75, 2).join(','));
 };
 
+scenarios.adjust = async () => {
+  const r = await scenario('adjust', `
+    const t = __t;
+    kesit.store.edit((s) => { kesit.model.addTrack(s, 'video').id = 'v3'; });
+    const adj = (start, extra) => t.clip('v2', '', start, 10, { adjust: true, ...extra });
+    t.put(t.clip('v1', 'pattern.mp4', 0, 100, { offset: 10, freeze: true }),
+          adj(10, { saturation: 0 }), adj(20, { lut: ${JSON.stringify(`${MEDIA}/swap.cube`)} }), adj(30, { blur: 20 }),
+          adj(40, { saturation: 0, cropL: 50 }), adj(50, { saturation: 0, opacity: 50 }),
+          adj(60, { exposure: -2, mask: 'ellipse', maskW: 40, maskH: 40 }),
+          adj(70, { saturation: 0 }), t.clip('v3', 'blue.mp4', 70, 10, { scale: 25 }),
+          adj(80, { saturation: 0, scale: 30, x: 300, rotation: 45 }),
+          t.clip('v2', 'red.mp4', 90, 10, { transOut: { kind: 'dissolve', len: 10 } }));
+    kesit.store.edit((s) => { const a = adj(100, { saturation: 0 }); s.clips.push(a, t.clip('v1', 'pattern.mp4', 100, 10, { offset: 10, freeze: true })); });
+  `, [5, 15, 25, 35, 45, 55, 65, 75, 85, 105]);
+  const e = r.exported;
+  const spread = (buf, x0 = 0, x1 = W) => { let s = 0, n = 0; for (let y = 4; y < H; y += 9) for (let x = x0 + 4; x < x1; x += 9) { const i = (y * W + x) * 3; s += Math.max(buf[i], buf[i + 1], buf[i + 2]) - Math.min(buf[i], buf[i + 1], buf[i + 2]); n++; } return s / n; };
+  const part = (buf, x0, x1) => { const out = []; for (let y = 0; y < H; y += 3) for (let x = x0; x < x1; x += 3) { const i = (y * W + x) * 3; out.push(buf[i], buf[i + 1], buf[i + 2]); } return out; };
+  const full = spread(e[5]);
+  check('adjust: saturation 0 on the layer greys everything under it', spread(e[15]) < 6 && full > 40, `spread ${full.toFixed(1)} -> ${spread(e[15]).toFixed(1)}`);
+  const swapped = Buffer.from(e[5]);
+  for (let i = 0; i < swapped.length; i += 3) { swapped[i] = e[5][i + 2]; swapped[i + 2] = e[5][i]; }
+  check('adjust: a LUT on the layer recolours the track below', psnr(e[25], swapped) > 28 && psnr(e[25], e[5]) < 20, `PSNR ${psnr(e[25], swapped).toFixed(1)} dB against the swapped picture, ${psnr(e[25], e[5]).toFixed(1)} against the plain one`);
+  check('adjust: blur on the layer blurs the track below', detail(e[35]) < detail(e[5]) * 0.1 && Math.abs(mean(e[35]) - mean(e[5])) < 6, `detail ${detail(e[5]).toFixed(1)} -> ${detail(e[35]).toFixed(1)}`);
+  check('adjust: a cropped layer works only on its own part', spread(e[45], W / 2 + 8, W) < 6 && psnr(part(e[45], 0, W / 2 - 8), part(e[5], 0, W / 2 - 8)) > 32, `right spread ${spread(e[45], W / 2 + 8, W).toFixed(1)}, left PSNR ${psnr(part(e[45], 0, W / 2 - 8), part(e[5], 0, W / 2 - 8)).toFixed(1)} dB`);
+  check('adjust: at 50% opacity it works half as strongly', Math.abs(spread(e[55]) / full - 0.5) < 0.08, `${(spread(e[55]) / full).toFixed(2)} of the colour left`);
+  const inside = mean(part(e[65], 560, 720).filter((_, i) => Math.floor(i / 3 / 54) > 100 && Math.floor(i / 3 / 54) < 140));
+  check('adjust: a mask limits it to the shape', mean(part(e[65], 540, 740)) < mean(part(e[5], 540, 740)) - 15 && psnr(part(e[65], 0, 300), part(e[5], 0, 300)) > 32, `middle ${mean(part(e[5], 540, 740)).toFixed(0)} -> ${mean(part(e[65], 540, 740)).toFixed(0)}, left PSNR ${psnr(part(e[65], 0, 300), part(e[5], 0, 300)).toFixed(1)} dB`);
+  check('adjust: a clip above the layer keeps its colour', near(at(e[75], 0.5, 0.5), BLUE, 8) && spread(e[75], 0, 400) < 6, at(e[75], 0.5, 0.5).join(','));
+  check('adjust: position, scale and rotation of the layer are ignored', psnr(e[85], e[15]) > 35, `PSNR ${psnr(e[85], e[15]).toFixed(1)} dB against the plain grey frame`);
+  check('adjust: it works on what is below it wherever it sits in the clip list', spread(e[105]) < 6, spread(e[105]).toFixed(1));
+};
+
 const wanted = process.argv.slice(2);
 for (const [name, run] of Object.entries(scenarios)) {
   if (wanted.length && !wanted.includes(name)) continue;

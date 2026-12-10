@@ -297,7 +297,7 @@ class Inspector {
     const video = clips.filter((c) => trackById(seq, c.track)?.kind === 'video');
     const audio = clips.filter((c) => trackById(seq, c.track)?.kind === 'audio');
     const titles = video.filter((c) => c.title);
-    const timed = clips.filter((c) => !c.title && media.get(c.media)?.ref.kind !== 'image');
+    const timed = clips.filter((c) => c.media && media.get(c.media)?.ref.kind !== 'image');
     const first = clips[0];
     const localOf = (c: Clip) => Math.min(Math.max(0, player.frame - c.start), c.len - 1);
 
@@ -386,7 +386,7 @@ class Inspector {
         ...side('transIn', t('transition.start')), ...side('transOut', t('transition.end')));
     };
 
-    const name = first.title ? first.title.text.split('\n')[0] : media.get(first.media)?.ref.name ?? '';
+    const name = first.title ? first.title.text.split('\n')[0] : first.adjust ? t('adjust.name') : media.get(first.media)?.ref.name ?? '';
     const out: (Node | null | false | undefined)[] = [
       h('h4', null, clips.length > 2 ? t('inspector.clips', { count: clips.length }) : name),
       h('dl', null,
@@ -415,12 +415,13 @@ class Inspector {
 
     if (video.length) {
       const v0 = video[0];
+      const placed = !video.every((c) => c.adjust);
       out.push(
         section('transform', 'transform', t('inspector.video'),
-          anim('scale', t('inspector.scale'), video, { min: 1, max: 1000 }),
-          anim('x', t('inspector.x'), video, {}),
-          anim('y', t('inspector.y'), video, {}),
-          anim('rotation', t('inspector.rotation'), video, { min: -3600, max: 3600 }),
+          placed && anim('scale', t('inspector.scale'), video, { min: 1, max: 1000 }),
+          placed && anim('x', t('inspector.x'), video, {}),
+          placed && anim('y', t('inspector.y'), video, {}),
+          placed && anim('rotation', t('inspector.rotation'), video, { min: -3600, max: 3600 }),
           anim('opacity', t('inspector.opacity'), video, { min: 0, max: 100 }),
           field(t('inspector.blend'), select<BlendMode>(v0.blend, BLEND_MODES.map((m) => [m, t(`blend.${m}`)] as [BlendMode, string]),
             (v) => this.commit(each(video, (c) => (c.blend = v)))))),
@@ -440,7 +441,7 @@ class Inspector {
           v0.mask !== 'none' && num('maskH', t('mask.height'), v0.maskH, video, { min: 0, max: 400 }, (c, v) => (c.maskH = v)),
           v0.mask !== 'none' && slide('maskFeather', t('mask.feather'), v0.maskFeather, video, { min: 0, max: 500 }, (c, v) => (c.maskFeather = v)),
           v0.mask !== 'none' && tick('maskInvert', t('mask.invert'), v0.maskInvert, video, (c, v) => (c.maskInvert = v))),
-        section('key', 'chroma', t('inspector.key'),
+        placed && section('key', 'chroma', t('inspector.key'),
           tick('key', t('key.on'), v0.key, video, (c, v) => (c.key = v)),
           field(t('key.color'), colorInput(v0.keyColor, text(video, (c, v) => (c.keyColor = v)))),
           slide('keyTolerance', t('key.tolerance'), v0.keyTolerance, video, { min: 0, max: 100 }, (c, v) => (c.keyTolerance = v)),

@@ -105,6 +105,8 @@ export interface Clip {
   blur: number;
   keys: Partial<Record<KeyProp, Key[]>>;
   title: Title | null;
+  /** An adjustment layer: it has no picture of its own, its colour, LUT and blur change what is under it. */
+  adjust: boolean;
 }
 
 export interface MediaRef {
@@ -161,7 +163,7 @@ const CLIP_LOOK = {
 type ClipCore = Pick<Clip, 'track' | 'media' | 'start' | 'len'> & Partial<Clip>;
 
 export function makeClip(core: ClipCore): Clip {
-  return { id: uid(), offset: 0, link: null, ...CLIP_LOOK, keepPitch: true, transIn: null, transOut: null, keys: {}, title: null, ...core };
+  return { id: uid(), offset: 0, link: null, ...CLIP_LOOK, keepPitch: true, transIn: null, transOut: null, keys: {}, title: null, adjust: false, ...core };
 }
 
 export const cloneClip = (c: Clip, patch: Partial<Clip> = {}): Clip => ({ ...structuredClone(c), ...patch });
@@ -627,6 +629,15 @@ export function placeMedia(s: Sequence, p: Placement): string[] {
 
 /** Puts a title above everything that plays during its time. Returns the id of the new clip. */
 export function placeTitle(s: Sequence, frame: number, text: string): string {
+  return placeAbove(s, frame, { title: defaultTitle(text, s.height) });
+}
+
+export function placeAdjustment(s: Sequence, frame: number): string {
+  return placeAbove(s, frame, { adjust: true });
+}
+
+/** Puts a five-second clip without media on the lowest track that has nothing at or above it during that time. */
+function placeAbove(s: Sequence, frame: number, what: Partial<Clip>): string {
   const len = Math.round(STILL_SECONDS * s.fps);
   let lanes = tracksOf(s, 'video');
   const busy = (t: Track) => s.clips.some((c) => c.track === t.id && c.start < frame + len && clipEnd(c) > frame);
@@ -636,7 +647,7 @@ export function placeTitle(s: Sequence, frame: number, text: string): string {
     lanes = tracksOf(s, 'video');
   }
   s.autoSize = false;
-  const clip = makeClip({ track: lanes[index].id, media: '', start: frame, len, title: defaultTitle(text, s.height) });
+  const clip = makeClip({ track: lanes[index].id, media: '', start: frame, len, ...what });
   s.clips.push(clip);
   return clip.id;
 }

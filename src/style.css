@@ -12,6 +12,7 @@
   --clip-audio: #1f9d78;
   --clip-image: #8e5bd6;
   --clip-title: #c4852a;
+  --clip-adjust: #7d8597;
   --hover: rgba(255, 255, 255, 0.07);
   color-scheme: dark;
 }
@@ -30,6 +31,7 @@
   --clip-audio: #27a884;
   --clip-image: #9a6be0;
   --clip-title: #d2953a;
+  --clip-adjust: #8f98ab;
   --hover: rgba(0, 0, 0, 0.06);
   color-scheme: light;
 }

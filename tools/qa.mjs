@@ -915,6 +915,17 @@ Object.assign(scenarios, {
     const isRed = (p) => p[0] > 240 && p[1] < 40;
     check('an ellipse mask shows the clip inside it and the track below around it', await prop('v2', 0, 'mask') === 'ellipse' && !isRed(oval[0]) && isRed(oval[1]) && !isRed(oval[2]), oval.join(' / '));
     check('typing a width narrows the mask; Invert turns it inside out', await prop('v2', 0, 'maskW') === 20 && isRed(narrow) && isRed(hole[0]) && !isRed(hole[1]), `${narrow} / ${hole.join(' / ')}`);
+
+    // Adjustment layer: the toolbar button puts one above the footage; its saturation greys both tracks.
+    await key('Ctrl+KeyZ'); await key('Ctrl+KeyZ'); await key('Ctrl+KeyZ');
+    await q('K.store.select([]); K.player.seek(30);');
+    await clickOn('.timeline .btn', 'Adjustment layer');
+    const layer = await q("const c = K.store.seq.clips.find((x) => x.adjust); return c && [c.track, c.start, c.len, K.store.selection.has(c.id), K.store.seq.tracks.filter((t) => t.kind === 'video').length];");
+    await typeIn('saturation', '0');
+    const grey = [await q('return await Q.pixel(40, 0.5, 0.9);'), await q('return await Q.pixel(20, 0.5, 0.9);')];
+    check('the Adjustment layer button adds a selected five-second layer on a new track above', (layer && layer[1] === 30 && layer[2] === 150 && layer[3] && layer[4] === 3), layer);
+    check('its saturation greys the tracks below while it lasts, and not after', Math.abs(grey[0][0] - grey[0][1]) < 6 && Math.abs(grey[0][1] - grey[0][2]) < 6 && grey[1][1] > grey[1][0] + 100, grey.join(' / '));
+    check('an adjustment layer has no position, speed or green screen fields', await q("return ['scale', 'x', 'speed', 'key'].every((k) => !document.querySelector('.inspector [data-k=\"' + k + '\"]')) && !!document.querySelector('.inspector [data-k=\"opacity\"]');"));
   },
 });
 

@@ -5,7 +5,7 @@ import { luts } from './luts';
 import { media } from './media';
 import {
   Clip, Project, TrackKind, addTrack, carve, clipEnd, cloneClip, editPoints, insertGap, keyFrames, neighbour, newProject,
-  normalizeProject, placeMedia, placeTitle, removeClips, rippleDelete, rippleRange, seqEnd, setReverse, splitAt, trackById,
+  normalizeProject, placeAdjustment, placeMedia, placeTitle, removeClips, rippleDelete, rippleRange, seqEnd, setReverse, splitAt, trackById,
   uid,
   withLinked,
 } from './model';
@@ -197,7 +197,7 @@ function paste(insert = false): void {
   let end = frame;
   store.edit((s) => {
     const fresh = clipboard
-      .filter((c) => trackById(s, c.track) && (c.title || media.get(c.media)))
+      .filter((c) => trackById(s, c.track) && (!c.media || media.get(c.media)))
       .map((c) => {
         if (c.link && !relink.has(c.link)) relink.set(c.link, uid());
         return cloneClip(c, { id: uid(), start: c.start - first + frame, link: c.link ? relink.get(c.link)! : null });
@@ -249,6 +249,14 @@ function addTitle(): void {
   store.select([id]);
 }
 
+function addAdjustment(): void {
+  let id = '';
+  store.edit((s) => {
+    id = placeAdjustment(s, player.frame);
+  });
+  store.select([id]);
+}
+
 /** The selected clips of one kind, or the ones under the playhead when nothing of that kind is selected. */
 function targets(kind: TrackKind): Clip[] {
   const seq = store.seq;
@@ -276,7 +284,7 @@ function addTransition(kind: TrackKind): void {
 function toggleReverse(): void {
   const ids = selected();
   store.edit((s) => {
-    for (const c of s.clips) if (ids.has(c.id) && !c.title) setReverse(c, !c.reverse);
+    for (const c of s.clips) if (ids.has(c.id) && c.media) setReverse(c, !c.reverse);
   });
 }
 
@@ -285,8 +293,8 @@ function freezeFrame(): void {
   const frame = player.frame;
   const ids = new Set(targets('video').map((c) => c.id));
   store.edit((s) => {
-    for (const c of s.clips) if (ids.has(c.id) && c.start === frame && !c.title) c.freeze = true;
-    for (const right of splitAt(s, ids, frame)) if (!right.title) right.freeze = true;
+    for (const c of s.clips) if (ids.has(c.id) && c.start === frame && c.media) c.freeze = true;
+    for (const right of splitAt(s, ids, frame)) if (right.media) right.freeze = true;
   });
 }
 
@@ -385,6 +393,7 @@ export function registerCommands(): void {
     c('track.addAudio', 'edit', 'plus', '', () => store.edit((s) => void addTrack(s, 'audio'))),
 
     c('clip.addTitle', 'clip', 'title', 'Ctrl+KeyT', addTitle),
+    c('clip.addAdjustment', 'clip', 'adjust', '', addAdjustment),
     c('clip.videoTransition', 'clip', 'transition', 'Ctrl+KeyD', () => addTransition('video')),
     c('clip.audioTransition', 'clip', 'crossfade', 'Ctrl+Shift+KeyD', () => addTransition('audio')),
     c('clip.speed', 'clip', 'speed', 'Ctrl+KeyR', () => inspector.focus('speed', 'speed')),

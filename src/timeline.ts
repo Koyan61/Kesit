@@ -96,7 +96,7 @@ class Timeline {
 
   readColors(): void {
     const style = getComputedStyle(document.documentElement);
-    for (const name of ['bg', 'panel', 'panel-2', 'border', 'text', 'muted', 'accent', 'clip-video', 'clip-audio', 'clip-image', 'clip-title', 'danger']) {
+    for (const name of ['bg', 'panel', 'panel-2', 'border', 'text', 'muted', 'accent', 'clip-video', 'clip-audio', 'clip-image', 'clip-title', 'clip-adjust', 'danger']) {
       this.colors[name] = style.getPropertyValue(`--${name}`).trim();
     }
     this.invalidate();
@@ -114,7 +114,7 @@ class Timeline {
       this.timecode,
       h('div', { class: 'group' }, tool('select', 'select'), tool('razor', 'razor'), tool('ripple', 'ripple'), tool('roll', 'roll'), tool('slip', 'slip')),
       h('div', { class: 'group' }, cmd('view.snap', 'snap', settings.snapping ? 'active' : ''), cmd('edit.split', 'split')),
-      h('div', { class: 'group' }, cmd('clip.addTitle', 'title'), cmd('clip.videoTransition', 'transition')),
+      h('div', { class: 'group' }, cmd('clip.addTitle', 'title'), cmd('clip.addAdjustment', 'adjust'), cmd('clip.videoTransition', 'transition')),
       h('div', { class: 'spacer' }),
       h('div', { class: 'group' },
         button({ icon: 'plus', label: t('timeline.addVideo'), onClick: () => run('track.addVideo') }),
@@ -691,9 +691,9 @@ class Timeline {
     const seq = store.seq;
     const ppf = this.pxPerFrame;
     const item = media.get(clip.media);
-    const kind = clip.title ? 'title' : track.kind === 'audio' ? 'audio' : item?.ref.kind === 'image' ? 'image' : 'video';
+    const kind = clip.title ? 'title' : clip.adjust ? 'adjust' : track.kind === 'audio' ? 'audio' : item?.ref.kind === 'image' ? 'image' : 'video';
     const selected = store.selection.has(clip.id);
-    const broken = !clip.title && (!item || item.status === 'error' || item.status === 'offline');
+    const broken = !!clip.media && (!item || item.status === 'error' || item.status === 'offline');
     const x0 = Math.max(x, -4);
     const x1 = Math.min(x + w, this.width + 4);
     const step = stepOf(clip);
@@ -737,7 +737,7 @@ class Timeline {
     }
     ctx.globalAlpha = 1;
     if (w > 40) {
-      let label = clip.title ? clip.title.text.split('\n')[0] : item?.ref.name ?? t('media.missing');
+      let label = clip.title ? clip.title.text.split('\n')[0] : clip.adjust ? t('adjust.name') : item?.ref.name ?? t('media.missing');
       if (clip.freeze) label += ` · ${t('inspector.freeze')}`;
       else if (clip.speed !== 100 || clip.reverse) label += ` · ${clip.reverse ? '-' : ''}${clip.speed}%`;
       ctx.fillStyle = 'rgba(0,0,0,0.45)';
