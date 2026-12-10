@@ -802,7 +802,7 @@ scenarios.chroma = async () => {
     const t = __t;
     t.put(t.clip('v1', 'red.mp4', 0, 60), t.clip('v2', 'green.mp4', 0, 10),
           ...${JSON.stringify(sets)}.map(([keyTolerance, keySoftness, keySpill], i) => t.clip('v2', 'green.mp4', 10 + i * 10, 10, { ...${JSON.stringify(key)}, keyTolerance, keySoftness, keySpill })),
-          t.clip('v2', 'green.mp4', 50, 10, { ...${JSON.stringify(key)}, blur: 12 }));
+          t.clip('v2', 'green.mp4', 50, 10, { ...${JSON.stringify(key)}, keyTolerance: 15, blur: 12 }));
   `, [5, 15, 25, 35, 45, 55], { files });
   const e = r.exported;
   const spots = { screen: [0.5, 0.9], white: [0.5, 0.5], cast: [0.156, 0.278], between: [0.844, 0.278] };
@@ -818,7 +818,7 @@ scenarios.chroma = async () => {
   check('chroma: full spill removal takes the green cast out', Math.abs(cast[1] - (cast[0] + cast[2]) / 2) < 12 && src.cast[1] - (src.cast[0] + src.cast[2]) / 2 > 40, `${src.cast} -> ${cast}`);
   // Pixels along the left edge of the white box that are neither background nor box.
   const soft = (f) => { let n = 0; for (let x = 360; x < 520; x++) { const g = e[f][(360 * W + x) * 3 + 1]; if (g > 60 && g < 225) n++; } return n; };
-  check('chroma: a blurred clip gets a soft keyed edge', soft(55) >= 6 && soft(15) <= 3 && near(at(e[55], 0.5, 0.5), [255, 255, 255], 8), `${soft(15)} px in between when sharp, ${soft(55)} when blurred`);
+  check('chroma: a blurred clip gets a soft keyed edge', soft(55) >= 6 && soft(15) <= 3 && near(at(e[55], 0.5, 0.5), [255, 255, 255], 8), `${soft(15)} px in between when sharp, ${soft(55)} when blurred, centre ${at(e[55], 0.5, 0.5)}`);
 };
 
 const wanted = process.argv.slice(2);
