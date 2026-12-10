@@ -274,7 +274,7 @@ h4 {
   container-type: inline-size;
 }
 
-@container (max-width: 820px) {
+@container (max-width: 980px) {
   .transport .btn span,
   .transport .field span {
     display: none;

@@ -1,4 +1,4 @@
-import { openAboutDialog, openExportDialog, openProjectSettingsDialog, openSettingsDialog } from './dialogs';
+import { openAboutDialog, openExportDialog, openMarkerDialog, openProjectSettingsDialog, openSettingsDialog } from './dialogs';
 import { t } from './i18n';
 import { Command, register } from './keys';
 import { luts } from './luts';
@@ -362,6 +362,35 @@ function mark(which: 'in' | 'out' | 'clear' | 'clearIn' | 'clearOut'): void {
   });
 }
 
+/** Puts a marker at the playhead. On a frame that already has one it opens that marker instead. */
+function addMarker(): void {
+  const frame = player.frame;
+  const there = store.seq.markers.find((m) => m.frame === frame);
+  if (there) {
+    openMarkerDialog(there.id);
+    return;
+  }
+  store.edit((s) => {
+    s.markers.push({ id: uid(), frame, name: '', color: 'green' });
+    s.markers.sort((p, q) => p.frame - q.frame);
+  });
+}
+
+function gotoMarker(direction: 1 | -1): void {
+  const frames = store.seq.markers.map((m) => m.frame);
+  const frame = player.frame;
+  const next = direction > 0 ? frames.find((f) => f > frame) : frames.reverse().find((f) => f < frame);
+  if (next !== undefined) player.seek(next);
+}
+
+function clearMarkers(all: boolean): void {
+  const frame = player.frame;
+  if (!store.seq.markers.some((m) => all || m.frame === frame)) return;
+  store.edit((s) => {
+    s.markers = all ? [] : s.markers.filter((m) => m.frame !== frame);
+  });
+}
+
 function gotoMark(which: 'in' | 'out'): void {
   const { inPoint, outPoint } = store.seq;
   if (which === 'in' && inPoint !== null) player.seek(inPoint);
@@ -450,6 +479,11 @@ export function registerCommands(): void {
     c('mark.clearIn', 'marks', 'close', 'Ctrl+Shift+KeyI', () => mark('clearIn')),
     c('mark.clearOut', 'marks', 'close', 'Ctrl+Shift+KeyO', () => mark('clearOut')),
     c('mark.clear', 'marks', 'close', 'Ctrl+Shift+KeyX', () => mark('clear')),
+    c('marker.add', 'marks', 'marker', 'KeyM', addMarker),
+    c('marker.next', 'marks', 'keyNext', 'Shift+KeyM', () => gotoMarker(1)),
+    c('marker.prev', 'marks', 'keyPrev', 'Ctrl+Shift+KeyM', () => gotoMarker(-1)),
+    c('marker.clear', 'marks', 'trash', 'Ctrl+Alt+KeyM', () => clearMarkers(false)),
+    c('marker.clearAll', 'marks', 'trash', 'Ctrl+Shift+Alt+KeyM', () => clearMarkers(true)),
   ]);
 }
 

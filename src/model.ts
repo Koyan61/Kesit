@@ -165,6 +165,19 @@ export interface MediaRef {
   sequenceFps?: number;
 }
 
+export const MARKER_COLOURS = {
+  green: '#4caf50', red: '#e5484d', purple: '#a06cd5', orange: '#f08c2e', yellow: '#e6c229', white: '#e8e8e8', blue: '#4a90e2', cyan: '#3cc8c8',
+} as const;
+export type MarkerColour = keyof typeof MARKER_COLOURS;
+
+/** A named point on the timeline. */
+export interface Marker {
+  id: string;
+  frame: number;
+  name: string;
+  color: MarkerColour;
+}
+
 export interface Sequence {
   width: number;
   height: number;
@@ -175,6 +188,8 @@ export interface Sequence {
   clips: Clip[];
   inPoint: number | null;
   outPoint: number | null;
+  /** In order of time. */
+  markers: Marker[];
 }
 
 export interface Project {
@@ -269,6 +284,7 @@ export function resetLook(c: Clip): void {
 /** Fills in whatever a project saved by an older version lacks. */
 export function normalizeProject(p: Project): Project {
   p.seq.clips = p.seq.clips.map((c) => makeClip(c));
+  p.seq.markers ??= [];
   // A frame hold belongs to pictures only.
   for (const c of p.seq.clips) if (trackById(p.seq, c.track)?.kind === 'audio') c.freeze = false;
   return p;
@@ -300,6 +316,7 @@ export function newProject(): Project {
       clips: [],
       inPoint: null,
       outPoint: null,
+      markers: [],
     },
   };
 }

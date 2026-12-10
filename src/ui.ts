@@ -1,5 +1,5 @@
 import {
-  Activity, Aperture, ArrowLeftRight, AudioLines, BetweenVerticalStart, Blend, Check, ChevronLeft, ChevronRight, ChevronsLeftRightEllipsis,
+  Activity, Aperture, ArrowLeftRight, AudioLines, Bookmark, BetweenVerticalStart, Blend, Check, ChevronLeft, ChevronRight, ChevronsLeftRightEllipsis,
   Clapperboard, ClipboardPaste, ClipboardPlus, Copy, Crop, Crosshair, Diamond, Download, Eye, EyeOff, FilePlus2, FileUp, Film, Focus, FoldHorizontal, FolderOpen,
   FolderSearch, Gauge, Image, Images, Import, Info, Keyboard, Languages, Layers, Link2, Magnet, Maximize2, Menu, MousePointer2,
   Move, Music, Paintbrush, Palette, Pause, Pipette, Play, Plus, Redo2, Rewind, RotateCcw, Save, SaveAll, Scissors, Settings, SkipBack,
@@ -21,7 +21,7 @@ const ICONS = {
   keyPrev: ChevronLeft, keyNext: ChevronRight, freeze: Snowflake, reverse: Rewind, speed: Gauge, crop: Crop,
   transform: Move, lut: FileUp, roll: UnfoldHorizontal, insert: BetweenVerticalStart, pasteInsert: ClipboardPlus,
   chroma: Pipette, mask: SquareDashed, adjust: Layers, wheels: Aperture, curves: Spline, pick: Crosshair,
-  vignette: Focus, scopes: Activity, pasteLook: Paintbrush,
+  vignette: Focus, scopes: Activity, pasteLook: Paintbrush, marker: Bookmark,
 };
 
 export type IconName = keyof typeof ICONS;

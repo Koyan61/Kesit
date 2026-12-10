@@ -508,10 +508,12 @@ const scenarios = {
       for (let i = 0; i < 200 && !kesit.media.list().every((m) => m.status === 'ready'); i++) await new Promise((r) => setTimeout(r, 100));
       const c = kesit.store.seq.clips.find((x) => x.id === 'c2');
       return { clips: kesit.store.seq.clips.length, old: [c.scale, c.x, c.y, c.opacity, c.offset].join(' '),
-        added: [c.rotation, c.speed, c.reverse, c.freeze, c.transIn, c.lut, c.blur, JSON.stringify(c.keys), c.title].join(' ') };
+        added: [c.rotation, c.speed, c.reverse, c.freeze, c.transIn, c.lut, c.blur, JSON.stringify(c.keys), c.title].join(' '),
+        later: [c.blend, c.key, c.mask, c.adjust, c.curves, c.pick, c.lutMix, JSON.stringify(kesit.store.seq.markers)].join(' ') };
     `);
     check('oldproject: old values are kept', state.clips === 3 && state.old === '50 100 -50 80 10', state.old);
     check('oldproject: new fields get their defaults', state.added === '0 100 false false   0 {} ', state.added);
+  check('oldproject: blend, key, mask, grading and markers get their defaults too', state.later === 'normal false none false  false 100 []', state.later);
     const pre = await previewFrame('oldproject', 20);
     const file = `${OUT}/oldproject.mp4`;
     await ev(`return await __t.export(${JSON.stringify(file)});`);

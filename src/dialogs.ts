@@ -1,14 +1,51 @@
 import { EXPORT_PRESETS, ExportCodec, exportRoute, exportVideo, suggestMbps } from './exporter';
 import { t } from './i18n';
 import { Command, allCommands, bindingOf, comboFromEvent, comboLabel, findByBinding, resetBindings, setBinding } from './keys';
-import { clipEnd, seqEnd } from './model';
+import { MARKER_COLOURS, MarkerColour, clipEnd, formatTimecode, seqEnd } from './model';
 import { appVersion, baseName, ffmpegVersion, isTauri, pickSavePath, reveal } from './platform';
 import { player } from './player';
 import { Lang, Theme, setSetting, settings } from './settings';
 import { store } from './store';
-import { button, confirmDialog, field, h, numberInput, openDialog, select, toast } from './ui';
+import { button, confirmDialog, field, h, numberInput, openDialog, select, textInput, toast } from './ui';
 
 const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
+
+/** Name and colour of one marker. */
+export function openMarkerDialog(id: string): void {
+  const marker = store.seq.markers.find((m) => m.id === id);
+  if (!marker || document.querySelector('dialog[open]')) return;
+  const state = { name: marker.name, color: marker.color };
+  const name = textInput(state.name, { onInput: (v) => (state.name = v), onChange: (v) => (state.name = v) });
+  const save = () => {
+    dlg.close();
+    if (state.name === marker.name && state.color === marker.color) return;
+    store.edit((s) => {
+      const m = s.markers.find((x) => x.id === id);
+      if (m) Object.assign(m, state);
+    });
+  };
+  name.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') save();
+  });
+  const dlg = openDialog(t('marker.title'), h('div', { class: 'form' },
+    field(t('marker.time'), h('span', null, formatTimecode(marker.frame, store.seq.fps))),
+    field(t('marker.name'), name),
+    field(t('marker.color'), select<MarkerColour>(state.color, (Object.keys(MARKER_COLOURS) as MarkerColour[]).map((c) => [c, t(`marker.color.${c}`)] as [MarkerColour, string]),
+      (v) => (state.color = v)))), [
+    button({
+      icon: 'trash', label: t('marker.delete'),
+      onClick: () => {
+        dlg.close();
+        store.edit((s) => {
+          s.markers = s.markers.filter((m) => m.id !== id);
+        });
+      },
+    }),
+    button({ icon: 'check', label: t('common.done'), class: 'primary', onClick: save }),
+  ]);
+  name.focus();
+  name.select();
+}
 
 export function openExportDialog(): void {
   const seq = store.seq;

@@ -1,10 +1,11 @@
+import { openMarkerDialog } from './dialogs';
 import { t } from './i18n';
 import { hint, run } from './keys';
 import { PEAKS_PER_SEC, media } from './media';
 import {
   Clip, MediaRef, STILL_SECONDS, Sequence, Track, carve, clipById, clipEnd, envelope, formatTimecode, headSpan, keyFrames,
   mediaFrames, neighbour, placeMedia, rippleRoom, seqEnd, shiftFrom, splitAt, stepOf, tailSpan, trackById, tracksOf,
-  trimHead, trimRoom, withLinked,
+  trimHead, trimRoom, withLinked, MARKER_COLOURS,
 } from './model';
 import { player } from './player';
 import { setSetting, settings } from './settings';
@@ -12,6 +13,7 @@ import { Tool, store } from './store';
 import { IconName, button, h, icon } from './ui';
 
 const RULER_H = 26;
+const MARKER_W = 6;
 const TRACK_H = 54;
 const EDGE_PX = 7;
 const SNAP_PX = 9;
@@ -59,6 +61,7 @@ class Timeline {
     const c = this.canvas;
     c.className = 'timeline-canvas';
     c.addEventListener('mousedown', (e) => this.onDown(e));
+    c.addEventListener('dblclick', (e) => this.onDoubleClick(e));
     c.addEventListener('mousemove', (e) => !this.drag && this.updateCursor(e));
     c.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
     addEventListener('mousemove', (e) => this.drag && this.onDrag(e));
@@ -113,7 +116,7 @@ class Timeline {
     this.toolbar.replaceChildren(
       this.timecode,
       h('div', { class: 'group' }, tool('select', 'select'), tool('razor', 'razor'), tool('ripple', 'ripple'), tool('roll', 'roll'), tool('slip', 'slip')),
-      h('div', { class: 'group' }, cmd('view.snap', 'snap', settings.snapping ? 'active' : ''), cmd('edit.split', 'split')),
+      h('div', { class: 'group' }, cmd('view.snap', 'snap', settings.snapping ? 'active' : ''), cmd('edit.split', 'split'), cmd('marker.add', 'marker')),
       h('div', { class: 'group' }, cmd('clip.addTitle', 'title'), cmd('clip.addAdjustment', 'adjust'), cmd('clip.videoTransition', 'transition')),
       h('div', { class: 'spacer' }),
       h('div', { class: 'group' },
@@ -262,6 +265,7 @@ class Timeline {
     if (usePlayhead) targets.push(player.frame);
     if (seq.inPoint !== null) targets.push(seq.inPoint);
     if (seq.outPoint !== null) targets.push(seq.outPoint);
+    for (const m of seq.markers) targets.push(m.frame);
     for (const c of seq.clips) if (!exclude.has(c.id)) targets.push(c.start, clipEnd(c));
     let best = frame;
     let bestDist = SNAP_PX / this.pxPerFrame;
@@ -287,6 +291,14 @@ class Timeline {
       this.scrollX = Math.max(0, this.scrollX + (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY));
       this.invalidate();
     }
+  }
+
+  /** A double click on a marker in the ruler opens it. */
+  private onDoubleClick(e: MouseEvent): void {
+    const { x, y } = this.pos(e);
+    if (y >= RULER_H) return;
+    const marker = store.seq.markers.find((m) => Math.abs((m.frame + 0.5) * this.pxPerFrame - this.scrollX - x) <= MARKER_W);
+    if (marker) openMarkerDialog(marker.id);
   }
 
   private onDown(e: MouseEvent): void {
@@ -681,6 +693,20 @@ class Timeline {
       if (major) ctx.fillText(formatTimecode(f, seq.fps), x + 4, 4);
     }
     ctx.stroke();
+    for (const m of seq.markers) {
+      const x = (m.frame + 0.5) * ppf - this.scrollX;
+      if (x < -80 || x > w + MARKER_W) continue;
+      ctx.fillStyle = MARKER_COLOURS[m.color];
+      ctx.beginPath();
+      ctx.moveTo(x - MARKER_W, RULER_H - 15);
+      ctx.lineTo(x + MARKER_W, RULER_H - 15);
+      ctx.lineTo(x + MARKER_W, RULER_H - 8);
+      ctx.lineTo(x, RULER_H - 1);
+      ctx.lineTo(x - MARKER_W, RULER_H - 8);
+      ctx.closePath();
+      ctx.fill();
+      if (m.name) ctx.fillText(m.name, x + MARKER_W + 3, RULER_H - 15);
+    }
     ctx.fillStyle = col.border;
     ctx.fillRect(0, RULER_H - 1, w, 1);
   }

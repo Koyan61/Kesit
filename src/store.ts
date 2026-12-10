@@ -1,4 +1,4 @@
-import { Project, Sequence, newProject } from './model';
+import { Project, Sequence, newProject, normalizeProject } from './model';
 
 export type Tool = 'select' | 'razor' | 'ripple' | 'roll' | 'slip';
 export type StoreEvent = 'change' | 'selection' | 'tool' | 'project' | 'dirty';
@@ -119,7 +119,7 @@ class Store {
   }
 
   load(project: Project, path: string | null): void {
-    this.project = project;
+    this.project = normalizeProject(project);
     this.path = path;
     this.dirty = false;
     this.undoStack = [];

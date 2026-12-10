@@ -1016,6 +1016,57 @@ Object.assign(scenarios, {
   },
 });
 
+Object.assign(scenarios, {
+  /** Timeline markers with Premiere's keys. */
+  async markers() {
+    await reset(['num1080.mp4']);
+    await q("Q.put('v1', 'num1080.mp4', 100, 100); K.player.seek(30);");
+    const marks = () => q('return K.store.seq.markers.map((m) => [m.frame, m.name, m.color]);');
+    const dialogs = () => q("return [...document.querySelectorAll('dialog[open]')].map((d) => d.querySelector('h2').textContent);");
+    await key('KeyM');
+    await q('K.player.seek(90);');
+    await key('KeyM');
+    await q('K.player.seek(60);');
+    await key('KeyM');
+    check('M adds a marker at the playhead, kept in order of time', same(await marks(), [[30, '', 'green'], [60, '', 'green'], [90, '', 'green']]), await marks());
+    await key('Shift+KeyM');
+    const next = await frame();
+    await key('Ctrl+Shift+KeyM'); await key('Ctrl+Shift+KeyM');
+    check('Shift+M goes to the next marker, Ctrl+Shift+M to the previous one', next === 90 && await frame() === 30, `${next} ${await frame()}`);
+    for (let i = 0; i < 3; i++) await key('KeyM');
+    check('M on a marker opens that marker once and adds none', same(await dialogs(), ['Marker']) && (await marks()).length === 3, await dialogs());
+    // The second and third M went into the name field, as typing does.
+    await key('Ctrl+KeyA');
+    await app.type('Boss fight');
+    await q("const sel = document.querySelector('dialog[open] select'); sel.value = 'red'; sel.dispatchEvent(new Event('change'));");
+    await key('Enter');
+    check('typing a name and Enter names the marker; the colour is kept', same((await marks())[0], [30, 'Boss fight', 'red']) && (await dialogs()).length === 0, (await marks())[0]);
+    await key('Ctrl+KeyZ');
+    check('that is one undo step', same((await marks())[0], [30, '', 'green']));
+    await key('Ctrl+Shift+KeyZ');
+
+    const m60 = await at(60, 'ruler');
+    for (let i = 0; i < 2; i++) await click(m60[0] + 1, m60[1] + 6, '', 2);
+    check('a double click on a marker in the ruler opens it once', same(await dialogs(), ['Marker']), await dialogs());
+    await clickOn('dialog[open] footer button', 'Delete marker');
+    check('Delete marker removes it', same((await marks()).map((m) => m[0]), [30, 90]), await marks());
+
+    // Snapping: a clip dragged to two frames from a marker lands on it.
+    await pull([110, 'v1'], [42, 'v1']);
+    check('clips snap to markers', await lay() === 'v1:30+100@0', await lay());
+    await q('K.player.seek(90);');
+    await key('Ctrl+Alt+KeyM');
+    check('Ctrl+Alt+M clears the marker under the playhead', same((await marks()).map((m) => m[0]), [30]));
+    await key('Ctrl+Shift+Alt+KeyM');
+    check('Ctrl+Shift+Alt+M clears them all', (await marks()).length === 0);
+    await key('Ctrl+KeyZ');
+    const saved = await q('const p = JSON.parse(JSON.stringify(K.store.project)); return p.seq.markers.length;');
+    check('markers are part of the project file', saved === 1, saved);
+    await clickOn('.timeline .btn', 'Add marker');
+    check('the toolbar button adds a marker too', (await marks()).length === 2, await marks());
+  },
+});
+
 const wanted = process.argv.slice(2);
 for (const [name, run] of Object.entries(scenarios)) {
   if (wanted.length && !wanted.includes(name)) continue;
