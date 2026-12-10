@@ -33,11 +33,33 @@ uniform float uTemperature;
 uniform float uLutSize;
 uniform vec3 uLutMin;
 uniform vec3 uLutScale;
+uniform bool uKey;
+uniform vec3 uKeyColor;
+uniform vec3 uKeyAmount;
 in vec2 vUv;
 out vec4 color;
+const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+vec2 chroma(vec3 c) {
+  float y = dot(c, LUMA);
+  return vec2((c.b - y) / 1.8556, (c.r - y) / 1.5748);
+}
 void main() {
   vec4 t = texture(uTex, vUv);
   vec3 c = t.a > 0.0 ? t.rgb / t.a : vec3(0.0);
+  float a = t.a;
+  if (uKey) {
+    // Distance from the key colour in the chroma plane decides how see-through a pixel is; what is left of
+    // the key colour's tint is then taken out of the pixels that stay.
+    float y = dot(c, LUMA);
+    vec2 cc = chroma(c);
+    vec2 kc = chroma(uKeyColor);
+    a *= clamp((distance(cc, kc) - uKeyAmount.x) / max(uKeyAmount.y, 0.0001), 0.0, 1.0);
+    float kl = length(kc);
+    if (kl > 0.0) cc -= (kc / kl) * max(dot(cc, kc / kl), 0.0) * uKeyAmount.z;
+    float r = y + 1.5748 * cc.y;
+    float b = y + 1.8556 * cc.x;
+    c = clamp(vec3(r, (y - 0.2126 * r - 0.0722 * b) / 0.7152, b), 0.0, 1.0);
+  }
   if (uGrade) {
     c = pow(pow(max(c, 0.0), vec3(2.2)) * uExposure, vec3(1.0 / 2.2));
     c *= vec3(1.0 + 0.25 * uTemperature, 1.0, 1.0 - 0.25 * uTemperature);
@@ -49,7 +71,7 @@ void main() {
     vec3 p = clamp((c - uLutMin) * uLutScale, 0.0, 1.0);
     c = texture(uLut, (p * (uLutSize - 1.0) + 0.5) / uLutSize).rgb;
   }
-  color = vec4(c * uBlack * t.a, t.a) * uOpacity;
+  color = vec4(c * uBlack * a, a) * uOpacity;
 }`;
 
 const BLUR = `#version 300 es
@@ -469,6 +491,12 @@ export class Renderer {
       gl.uniform3f(p.u.uLutScale, 1 / (max[0] - min[0]), 1 / (max[1] - min[1]), 1 / (max[2] - min[2]));
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_3D, lut.tex);
+    }
+    gl.uniform1i(p.u.uKey, clip.key ? 1 : 0);
+    if (clip.key) {
+      const rgb = parseInt(clip.keyColor.slice(1), 16);
+      gl.uniform3f(p.u.uKeyColor, (rgb >> 16) / 255, ((rgb >> 8) & 255) / 255, (rgb & 255) / 255);
+      gl.uniform3f(p.u.uKeyAmount, clip.keyTolerance / 100, clip.keySoftness / 100, clip.keySpill / 100);
     }
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, tex);

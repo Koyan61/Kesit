@@ -863,6 +863,15 @@ async function typeIn(k, text) {
 }
 const prop = (track, start, name) => q(`return K.store.seq.clips.find((c) => c.track === '${track}' && c.start === ${start}).${name};`);
 
+async function clickOn(selector, text) {
+  const p = await q(`const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => ${text ? `e.textContent.trim() === ${JSON.stringify(text)}` : 'true'});
+    if (!el) return null; el.closest('details')?.setAttribute('open', ''); el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2];`);
+  if (!p) throw new Error(`nothing to click: ${selector} ${text ?? ''}`);
+  await click(...p);
+  await sleep(80);
+}
+const CHECK_MEDIA = `${MEDIA}/../check`;
+
 Object.assign(scenarios, {
   /** Blend modes, keying, masks and adjustment layers, set through the inspector and read back from the picture. */
   async effects() {
@@ -878,6 +887,23 @@ Object.assign(scenarios, {
     await key('Ctrl+KeyZ');
     const back = await q('return await Q.pixel(20, 0.5, 0.5);');
     check('Ctrl+Z puts the blend mode back', await prop('v2', 0, 'blend') === 'normal' && same(back, above), back);
+
+    // Green screen: the clips made by check.mjs, a red picture under a green one.
+    await q(`return await Q.reset(${JSON.stringify({ 'red.mp4': `${CHECK_MEDIA}/red.mp4`, 'green.mp4': `${CHECK_MEDIA}/green.mp4` })}, { width: 1280, height: 720 });`);
+    await q("Q.put('v1', 'red.mp4', 0, 60); Q.put('v2', 'green.mp4', 0, 60); K.player.seek(20);");
+    await press(30, 'v2');
+    const plain = await q('return await Q.pixel(20, 0.5, 0.9);');
+    await clickOn('.inspector [data-k="key"]');
+    const cut = [await q('return await Q.pixel(20, 0.5, 0.9);'), await q('return await Q.pixel(20, 0.5, 0.5);')];
+    check('ticking the green screen box removes green and keeps the rest', await prop('v2', 0, 'key') && plain[1] > 150 && cut[0][0] > 240 && cut[0][1] < 40 && cut[1].slice(0, 3).every((v) => v > 240), `${plain} -> ${cut.join(' / ')}`);
+    // The default key colour is pure green, the screen is a darker green: the box with a cast needs more tolerance.
+    const castBefore = await q('return await Q.pixel(20, 0.156, 0.278);');
+    await typeIn('keyTolerance', '60');
+    const castAfter = await q('return await Q.pixel(20, 0.156, 0.278);');
+    check('typing a higher tolerance keys more of the picture', await prop('v2', 0, 'keyTolerance') === 60 && castBefore[1] > 150 && castAfter[0] > 240 && castAfter[1] < 40, `${castBefore} -> ${castAfter}`);
+    await key('Ctrl+KeyZ');
+    await key('Ctrl+KeyZ');
+    check('two undos turn the key off again', !(await prop('v2', 0, 'key')));
   },
 });
 

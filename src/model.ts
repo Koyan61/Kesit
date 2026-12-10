@@ -60,6 +60,12 @@ export interface Clip {
   opacity: number;
   /** How the picture is combined with the tracks below it. */
   blend: BlendMode;
+  /** Makes one colour of the picture see-through. Tolerance, softness and spill are in percent. */
+  key: boolean;
+  keyColor: string;
+  keyTolerance: number;
+  keySoftness: number;
+  keySpill: number;
   /** Volume in dB. */
   gain: number;
   /** Playback rate in percent. */
@@ -138,6 +144,7 @@ const CLIP_LOOK = {
   speed: 100, reverse: false, freeze: false, fadeIn: 0, fadeOut: 0,
   exposure: 0, contrast: 0, saturation: 100, temperature: 0, lut: '',
   cropL: 0, cropT: 0, cropR: 0, cropB: 0, blur: 0,
+  key: false, keyColor: '#00ff00', keyTolerance: 30, keySoftness: 10, keySpill: 50,
 };
 
 type ClipCore = Pick<Clip, 'track' | 'media' | 'start' | 'len'> & Partial<Clip>;

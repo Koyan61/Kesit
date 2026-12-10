@@ -31,6 +31,12 @@ function makeMedia() {
     if (existsSync(`${MEDIA}/${name}`)) continue;
     execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', video, '-f', 'lavfi', '-i', audio, ...encode, `${MEDIA}/${name}`], { timeout: 120_000 });
   }
+  if (!existsSync(`${MEDIA}/green.mp4`)) {
+    // A green screen with a white box in the middle, a box with a green cast and a box half way to the green.
+    const boxes = 'drawbox=x=440:y=210:w=400:h=300:color=white:t=fill,drawbox=x=100:y=100:w=200:h=200:color=0x90d090:t=fill,drawbox=x=980:y=100:w=200:h=200:color=0x60a040:t=fill';
+    execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `color=c=0x10c020:s=${W}x${H}:r=30:d=2,${boxes}`, '-f', 'lavfi', '-i', 'sine=f=600:r=48000:d=2',
+      ...encode, `${MEDIA}/green.mp4`], { timeout: 120_000 });
+  }
   if (!existsSync(`${MEDIA}/uhd.mp4`)) {
     execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=3840x2160:r=30:d=2', '-f', 'lavfi', '-i', 'sine=f=600:r=48000:d=2',
       ...encode, `${MEDIA}/uhd.mp4`], { timeout: 180_000 });
@@ -771,6 +777,48 @@ scenarios.blend = async () => {
   // A half-size blue picture on screen: grey shows untouched around it.
   const blue = at(e[135], 0.5, 0.5).map((v) => v / 255);
   check('blend: a smaller picture blends only where it is', near(at(e[135], 0.1, 0.1), c(5), 6) && blue[2] > 0.95 && Math.abs(blue[0] - b[0]) < 0.04, `${at(e[135], 0.1, 0.1)} / ${at(e[135], 0.5, 0.5)}`);
+};
+
+/** What the key does to one colour over a background, worked out the way the renderer does it. */
+function keyed(src, under, keyHex, tolerance, softness, spill) {
+  const chroma = (c) => { const y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; return [y, (c[2] - y) / 1.8556, (c[0] - y) / 1.5748]; };
+  const key = chroma([1, 3, 5].map((i) => parseInt(keyHex.slice(i, i + 2), 16) / 255));
+  let [y, cb, cr] = chroma(src.map((v) => v / 255));
+  const a = Math.min(1, Math.max(0, (Math.hypot(cb - key[1], cr - key[2]) - tolerance / 100) / Math.max(softness / 100, 1e-4)));
+  const len = Math.hypot(key[1], key[2]);
+  const along = Math.max(0, (cb * key[1] + cr * key[2]) / len) * (spill / 100);
+  cb -= (key[1] / len) * along;
+  cr -= (key[2] / len) * along;
+  const r = y + 1.5748 * cr, b = y + 1.8556 * cb;
+  const rgb = [r, (y - 0.2126 * r - 0.0722 * b) / 0.7152, b].map((v) => Math.min(1, Math.max(0, v)) * 255);
+  return rgb.map((v, i) => Math.round(v * a + under[i] * (1 - a)));
+}
+
+scenarios.chroma = async () => {
+  const files = { 'red.mp4': `${MEDIA}/red.mp4`, 'green.mp4': `${MEDIA}/green.mp4` };
+  const key = { key: true, keyColor: '#10c020' };
+  const sets = [[15, 0, 0], [20, 40, 0], [15, 0, 100], [5, 60, 50]];
+  const r = await scenario('chroma', `
+    const t = __t;
+    t.put(t.clip('v1', 'red.mp4', 0, 60), t.clip('v2', 'green.mp4', 0, 10),
+          ...${JSON.stringify(sets)}.map(([keyTolerance, keySoftness, keySpill], i) => t.clip('v2', 'green.mp4', 10 + i * 10, 10, { ...${JSON.stringify(key)}, keyTolerance, keySoftness, keySpill })),
+          t.clip('v2', 'green.mp4', 50, 10, { ...${JSON.stringify(key)}, blur: 12 }));
+  `, [5, 15, 25, 35, 45, 55], { files });
+  const e = r.exported;
+  const spots = { screen: [0.5, 0.9], white: [0.5, 0.5], cast: [0.156, 0.278], between: [0.844, 0.278] };
+  const src = Object.fromEntries(Object.entries(spots).map(([n, p]) => [n, at(e[5], ...p)]));
+  check('chroma: the test clip decodes to its four colours', src.screen[1] > 150 && src.screen[0] < 40 && src.white[0] > 245, JSON.stringify(src));
+  sets.forEach(([tol, soft, spill], i) => {
+    const f = 15 + i * 10;
+    const got = Object.entries(spots).map(([n, p]) => [n, at(e[f], ...p), keyed(src[n], RED, key.keyColor, tol, soft, spill)]);
+    check(`chroma: tolerance ${tol}, softness ${soft}, spill ${spill} gives the worked-out colours`, got.every(([, have, want]) => near(have, want, 10)), got.map(([n, have, want]) => `${n} ${have} want ${want}`).join('; '));
+  });
+  check('chroma: the screen is gone and the white box stays', near(at(e[15], 0.5, 0.9), RED, 8) && near(at(e[15], 0.5, 0.5), [255, 255, 255], 8) && near(at(e[15], 0.02, 0.5), RED, 8));
+  const cast = at(e[35], ...spots.cast);
+  check('chroma: full spill removal takes the green cast out', Math.abs(cast[1] - (cast[0] + cast[2]) / 2) < 12 && src.cast[1] - (src.cast[0] + src.cast[2]) / 2 > 40, `${src.cast} -> ${cast}`);
+  // Pixels along the left edge of the white box that are neither background nor box.
+  const soft = (f) => { let n = 0; for (let x = 360; x < 520; x++) { const g = e[f][(360 * W + x) * 3 + 1]; if (g > 60 && g < 225) n++; } return n; };
+  check('chroma: a blurred clip gets a soft keyed edge', soft(55) >= 6 && soft(15) <= 3 && near(at(e[55], 0.5, 0.5), [255, 255, 255], 8), `${soft(15)} px in between when sharp, ${soft(55)} when blurred`);
 };
 
 const wanted = process.argv.slice(2);

@@ -357,6 +357,11 @@ class Inspector {
         else c[prop] = v;
       }, toggle);
     };
+    const tick = (key: string, label: string, value: boolean, list: Clip[], set: (c: Clip, v: boolean, s: Sequence) => void) => {
+      const box = checkbox(value, (v) => this.commit(each(list, (c, s) => set(c, v, s))));
+      box.dataset.k = key;
+      return field(label, box);
+    };
     const section = (id: string, iconName: IconName, title: string, ...children: (Node | null | false)[]) => {
       const el = h('details', { class: 'section', open: this.open.has(id) },
         h('summary', null, icon(iconName, 14), h('span', null, title)), ...children);
@@ -426,6 +431,12 @@ class Inspector {
           num('cropB', t('crop.bottom'), v0.cropB, video, { min: 0, max: 100 }, (c, v) => (c.cropB = v)),
           slide('blur', t('inspector.blur'), v0.blur, video, { min: 0, max: 200 }, (c, v) => (c.blur = v))),
         this.colour(video, slide, section, each),
+        section('key', 'chroma', t('inspector.key'),
+          tick('key', t('key.on'), v0.key, video, (c, v) => (c.key = v)),
+          field(t('key.color'), colorInput(v0.keyColor, text(video, (c, v) => (c.keyColor = v)))),
+          slide('keyTolerance', t('key.tolerance'), v0.keyTolerance, video, { min: 0, max: 100 }, (c, v) => (c.keyTolerance = v)),
+          slide('keySoftness', t('key.softness'), v0.keySoftness, video, { min: 0, max: 100 }, (c, v) => (c.keySoftness = v)),
+          slide('keySpill', t('key.spill'), v0.keySpill, video, { min: 0, max: 100 }, (c, v) => (c.keySpill = v))),
         transitions('vtrans', video, ['dissolve', 'dip']));
     }
 

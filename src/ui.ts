@@ -2,7 +2,7 @@ import {
   ArrowLeftRight, AudioLines, BetweenVerticalStart, Blend, Check, ChevronLeft, ChevronRight, ChevronsLeftRightEllipsis,
   Clapperboard, ClipboardPaste, ClipboardPlus, Copy, Crop, Diamond, Download, Eye, EyeOff, FilePlus2, FileUp, Film, FoldHorizontal, FolderOpen,
   FolderSearch, Gauge, Image, Images, Import, Info, Keyboard, Languages, Link2, Magnet, Maximize2, Menu, MousePointer2,
-  Move, Music, Palette, Pause, Play, Plus, Redo2, Rewind, RotateCcw, Save, SaveAll, Scissors, Settings, SkipBack,
+  Move, Music, Palette, Pause, Pipette, Play, Plus, Redo2, Rewind, RotateCcw, Save, SaveAll, Scissors, Settings, SkipBack,
   SkipForward, SlidersHorizontal, Snowflake, SquareSplitHorizontal, StepBack, StepForward, Trash2, TriangleAlert, Type,
   Undo2, UnfoldHorizontal, Unlink2, Volume2, VolumeX, X, ZoomIn, ZoomOut, createElement,
 } from 'lucide';
@@ -19,6 +19,7 @@ const ICONS = {
   addToTimeline: ChevronsLeftRightEllipsis, title: Type, transition: Blend, crossfade: AudioLines, key: Diamond,
   keyPrev: ChevronLeft, keyNext: ChevronRight, freeze: Snowflake, reverse: Rewind, speed: Gauge, crop: Crop,
   transform: Move, lut: FileUp, roll: UnfoldHorizontal, insert: BetweenVerticalStart, pasteInsert: ClipboardPlus,
+  chroma: Pipette,
 };
 
 export type IconName = keyof typeof ICONS;
