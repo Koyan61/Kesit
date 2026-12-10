@@ -5,7 +5,7 @@
 <h1 align="center">Kesit</h1>
 
 <p align="center">
-  <b>The small, fast video editor. Cut trailers, clips and videos on your own computer: no subscription, no account, no watermark.</b>
+  <b>The small, fast video editor. Cut trailers, clips and videos freely: no subscription, no account, no watermark.</b>
 </p>
 
 <p align="center">
