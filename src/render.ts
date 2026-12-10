@@ -1,6 +1,6 @@
 import type { VideoSample } from 'mediabunny';
 import { Lut, luts } from './luts';
-import { BLEND_MODES, Clip, Layer, Sequence, Title, valueAt, videoAt, visibleClips } from './model';
+import { BLEND_MODES, Clip, Layer, Sequence, Title, curveValue, valueAt, videoAt, visibleClips, wheelTint } from './model';
 
 export type Drawable = VideoSample | ImageBitmap;
 export type Source = (clip: Clip) => Drawable | null;
@@ -25,6 +25,7 @@ precision highp float;
 precision highp sampler3D;
 uniform sampler2D uTex;
 uniform sampler3D uLut;
+uniform sampler2D uCurve;
 uniform float uOpacity;
 uniform float uBlack;
 uniform bool uGrade;
@@ -32,9 +33,27 @@ uniform float uExposure;
 uniform float uContrast;
 uniform float uSaturation;
 uniform float uTemperature;
+uniform float uTint;
+uniform float uVibrance;
+uniform float uHue;
+uniform vec4 uTone;
+uniform bool uWheels;
+uniform vec3 uLift;
+uniform vec3 uGamma;
+uniform vec3 uGain;
+uniform bool uCurves;
+uniform bool uPick;
+uniform vec3 uPickColor;
+uniform vec2 uPickRange;
+uniform vec3 uPickChange;
 uniform float uLutSize;
 uniform vec3 uLutMin;
 uniform vec3 uLutScale;
+uniform float uLutMix;
+uniform vec3 uVignette;
+uniform float uSharpen;
+uniform vec2 uTexelX;
+uniform vec2 uTexelY;
 uniform bool uKey;
 uniform vec3 uKeyColor;
 uniform vec3 uKeyAmount;
@@ -50,10 +69,23 @@ vec2 chroma(vec3 c) {
   float y = dot(c, LUMA);
   return vec2((c.b - y) / 1.8556, (c.r - y) / 1.5748);
 }
+// Turns a colour around the grey axis: 120 degrees takes red to green.
+vec3 turn(vec3 c, float angle) {
+  const vec3 axis = vec3(0.57735027);
+  return c * cos(angle) + cross(axis, c) * sin(angle) + axis * dot(axis, c) * (1.0 - cos(angle));
+}
+// The colour seen along the grey axis; its angle is the hue, with red at 0.
+vec2 across(vec3 c) {
+  return vec2(c.r - 0.5 * (c.g + c.b), 0.8660254 * (c.g - c.b));
+}
 void main() {
   vec4 t = texture(uTex, vUv);
-  vec3 c = t.a > 0.0 ? t.rgb / t.a : vec3(0.0);
   float a = t.a;
+  if (uSharpen > 0.0) {
+    vec3 around = texture(uTex, vUv + uTexelX).rgb + texture(uTex, vUv - uTexelX).rgb + texture(uTex, vUv + uTexelY).rgb + texture(uTex, vUv - uTexelY).rgb;
+    t.rgb = clamp(t.rgb + (4.0 * t.rgb - around) * uSharpen, 0.0, a);
+  }
+  vec3 c = a > 0.0 ? t.rgb / a : vec3(0.0);
   if (uKey) {
     // Distance from the key colour in the chroma plane decides how see-through a pixel is; what is left of
     // the key colour's tint is then taken out of the pixels that stay.
@@ -70,13 +102,47 @@ void main() {
   if (uGrade) {
     c = pow(pow(max(c, 0.0), vec3(2.2)) * uExposure, vec3(1.0 / 2.2));
     c *= vec3(1.0 + 0.25 * uTemperature, 1.0, 1.0 - 0.25 * uTemperature);
+    c *= vec3(1.0 + 0.125 * uTint, 1.0 - 0.25 * uTint, 1.0 + 0.125 * uTint);
     c = (c - 0.5) * uContrast + 0.5;
-    c = mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, uSaturation);
+    // Shadows and highlights reach the lower and upper middle, blacks and whites the two ends.
+    float l = clamp(dot(c, LUMA), 0.0, 1.0);
+    float d = 1.0 - l;
+    c += 0.5 * (uTone.x * 4.0 * d * d * l + uTone.y * 4.0 * l * l * d + uTone.z * d * d * d + uTone.w * l * l * l);
+    c = mix(vec3(dot(c, LUMA)), c, uSaturation);
+    // Vibrance adds the most to the colours that have the least.
+    float sat = clamp(max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b)), 0.0, 1.0);
+    c = mix(vec3(dot(c, LUMA)), c, 1.0 + uVibrance * (1.0 - sat));
+    if (uHue != 0.0) c = turn(c, uHue);
     c = clamp(c, 0.0, 1.0);
+  }
+  if (uWheels) {
+    c = clamp(c * uGain + uLift * (1.0 - c), 0.0, 1.0);
+    c = pow(c, uGamma);
+  }
+  if (uCurves) {
+    c = vec3(texture(uCurve, vec2((c.r * 255.0 + 0.5) / 256.0, 0.5)).r, texture(uCurve, vec2((c.g * 255.0 + 0.5) / 256.0, 0.5)).g,
+      texture(uCurve, vec2((c.b * 255.0 + 0.5) / 256.0, 0.5)).b);
+  }
+  if (uPick) {
+    vec2 pc = across(c);
+    vec2 kc = across(uPickColor);
+    float off = abs(atan(pc.y, pc.x) - atan(kc.y, kc.x));
+    off = min(off, 6.2831853 - off);
+    // Greys have no hue to pick by.
+    float w = (1.0 - smoothstep(uPickRange.x, uPickRange.x + uPickRange.y + 0.0001, off)) * smoothstep(0.03, 0.12, length(pc));
+    vec3 n = turn(c, uPickChange.x);
+    n = mix(vec3(dot(n, LUMA)), n, uPickChange.y) + uPickChange.z;
+    c = clamp(mix(c, n, w), 0.0, 1.0);
   }
   if (uLutSize > 0.0) {
     vec3 p = clamp((c - uLutMin) * uLutScale, 0.0, 1.0);
-    c = texture(uLut, (p * (uLutSize - 1.0) + 0.5) / uLutSize).rgb;
+    c = mix(c, texture(uLut, (p * (uLutSize - 1.0) + 0.5) / uLutSize).rgb, uLutMix);
+  }
+  if (uVignette.x != 0.0) {
+    // 0 in the middle of the picture, 1 in its corners.
+    float r = length(vPos - 0.5) * 1.41421356;
+    float w = smoothstep(uVignette.y - 0.5 * uVignette.z, uVignette.y + 0.5 * uVignette.z + 0.0001, r);
+    c = uVignette.x < 0.0 ? c * (1.0 + uVignette.x * w) : mix(c, vec3(1.0), uVignette.x * w);
   }
   if (uMask > 0) {
     // Distance to the edge of the shape in picture pixels, negative inside.
@@ -246,6 +312,7 @@ export class Renderer {
   private pictures = new Map<string, Picture>();
   private targets = new Map<string, Target>();
   private lutTextures = new Map<string, { lut: Lut; tex: WebGLTexture }>();
+  private curveTextures = new Map<string, { from: string; tex: WebGLTexture; seen: number }>();
   private frameNo = 0;
 
   /** `keep` leaves the finished picture readable after drawing, which encoding a frame needs. */
@@ -292,6 +359,7 @@ export class Renderer {
     gl.uniform1i(u.uTex, 0);
     if (u.uLut) gl.uniform1i(u.uLut, 1);
     if (u.uTexB) gl.uniform1i(u.uTexB, 1);
+    if (u.uCurve) gl.uniform1i(u.uCurve, 2);
     return { id, u };
   }
 
@@ -344,6 +412,33 @@ export class Renderer {
       this.lutTextures.set(path, entry);
     }
     return entry;
+  }
+
+  /** The clip's tone curves as a row of 256 values per channel, the master curve applied after each colour's own. */
+  private curveTexture(clip: Clip): WebGLTexture {
+    const gl = this.gl;
+    const curves = clip.curves!;
+    const from = JSON.stringify(curves);
+    let entry = this.curveTextures.get(clip.id);
+    if (!entry) {
+      entry = { from: '', tex: this.texture(), seen: 0 };
+      this.curveTextures.set(clip.id, entry);
+    }
+    if (entry.from !== from) {
+      const data = new Uint8Array(256 * 4);
+      for (let i = 0; i < 256; i++) {
+        const x = i / 255;
+        data[i * 4] = Math.round(255 * curveValue(curves.m, curveValue(curves.r, x)));
+        data[i * 4 + 1] = Math.round(255 * curveValue(curves.m, curveValue(curves.g, x)));
+        data[i * 4 + 2] = Math.round(255 * curveValue(curves.m, curveValue(curves.b, x)));
+        data[i * 4 + 3] = 255;
+      }
+      gl.bindTexture(gl.TEXTURE_2D, entry.tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+      entry.from = from;
+    }
+    entry.seen = this.frameNo;
+    return entry.tex;
   }
 
   /** The texture of a clip for this frame, uploaded only when its content changed. */
@@ -508,17 +603,53 @@ export class Renderer {
     gl.useProgram(p.id);
     gl.uniform1f(p.u.uOpacity, opacity);
     gl.uniform1f(p.u.uBlack, layer.black);
-    const graded = clip.exposure !== 0 || clip.contrast !== 0 || clip.saturation !== 100 || clip.temperature !== 0;
+    const graded = clip.exposure !== 0 || clip.contrast !== 0 || clip.saturation !== 100 || clip.temperature !== 0 || clip.tint !== 0
+      || clip.highlights !== 0 || clip.shadows !== 0 || clip.whites !== 0 || clip.blacks !== 0 || clip.vibrance !== 0 || clip.hue !== 0;
     gl.uniform1i(p.u.uGrade, graded ? 1 : 0);
     if (graded) {
       gl.uniform1f(p.u.uExposure, Math.pow(2, clip.exposure));
       gl.uniform1f(p.u.uContrast, 1 + clip.contrast / 100);
       gl.uniform1f(p.u.uSaturation, clip.saturation / 100);
       gl.uniform1f(p.u.uTemperature, clip.temperature / 100);
+      gl.uniform1f(p.u.uTint, clip.tint / 100);
+      gl.uniform1f(p.u.uVibrance, clip.vibrance / 100);
+      gl.uniform1f(p.u.uHue, (clip.hue * Math.PI) / 180);
+      gl.uniform4f(p.u.uTone, clip.shadows / 100, clip.highlights / 100, clip.blacks / 100, clip.whites / 100);
+    }
+    const wheels = clip.liftAmount !== 0 || clip.liftLevel !== 0 || clip.gammaAmount !== 0 || clip.gammaLevel !== 0 || clip.gainAmount !== 0 || clip.gainLevel !== 0;
+    gl.uniform1i(p.u.uWheels, wheels ? 1 : 0);
+    if (wheels) {
+      const lift = wheelTint(clip.liftHue, clip.liftAmount / 100).map((v) => v * 0.2 + (clip.liftLevel / 100) * 0.25);
+      const gamma = wheelTint(clip.gammaHue, clip.gammaAmount / 100).map((v) => Math.pow(2, -(v * 0.5 + clip.gammaLevel / 100)));
+      const gain = wheelTint(clip.gainHue, clip.gainAmount / 100).map((v) => 1 + v * 0.3 + (clip.gainLevel / 100) * 0.5);
+      gl.uniform3fv(p.u.uLift, lift);
+      gl.uniform3fv(p.u.uGamma, gamma);
+      gl.uniform3fv(p.u.uGain, gain);
+    }
+    gl.uniform1i(p.u.uCurves, clip.curves ? 1 : 0);
+    if (clip.curves) {
+      const curve = this.curveTexture(clip);
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, curve);
+    }
+    gl.uniform1i(p.u.uPick, clip.pick ? 1 : 0);
+    if (clip.pick) {
+      const rgb = parseInt(clip.pickColor.slice(1), 16);
+      gl.uniform3f(p.u.uPickColor, (rgb >> 16) / 255, ((rgb >> 8) & 255) / 255, (rgb & 255) / 255);
+      gl.uniform2f(p.u.uPickRange, (clip.pickRange * Math.PI) / 180, (clip.pickSoft * Math.PI) / 180);
+      gl.uniform3f(p.u.uPickChange, (clip.pickHue * Math.PI) / 180, clip.pickSat / 100, (clip.pickLight / 100) * 0.5);
+    }
+    gl.uniform3f(p.u.uVignette, clip.vigAmount / 100, clip.vigSize / 100, clip.vigFeather / 100);
+    gl.uniform1f(p.u.uSharpen, clip.sharpen / 100);
+    if (clip.sharpen > 0) {
+      // One picture pixel to the right and one down, in texture coordinates.
+      gl.uniform2f(p.u.uTexelX, texMat[0] / pic.w, texMat[1] / pic.w);
+      gl.uniform2f(p.u.uTexelY, texMat[3] / pic.h, texMat[4] / pic.h);
     }
     const lut = clip.lut ? this.lutTexture(clip.lut) : null;
     gl.uniform1f(p.u.uLutSize, lut ? lut.lut.size : 0);
     if (lut) {
+      gl.uniform1f(p.u.uLutMix, clip.lutMix / 100);
       const { min, max } = lut.lut;
       gl.uniform3f(p.u.uLutMin, min[0], min[1], min[2]);
       gl.uniform3f(p.u.uLutScale, 1 / (max[0] - min[0]), 1 / (max[1] - min[1]), 1 / (max[2] - min[2]));
@@ -632,6 +763,12 @@ export class Renderer {
       this.pass(this.blur, null, view, FULL, IDENTITY, [0, 0, 1, 1], false);
     }
 
+    for (const [id, curve] of this.curveTextures) {
+      if (curve.seen !== this.frameNo) {
+        gl.deleteTexture(curve.tex);
+        this.curveTextures.delete(id);
+      }
+    }
     for (const [id, pic] of this.pictures) {
       if (pic.seen !== this.frameNo) {
         gl.deleteTexture(pic.tex);

@@ -67,8 +67,13 @@ async function ev(code) {
 }
 
 await ev(`
-  const K = window.kesit;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // A question left open at start-up (restore an autosave) holds the app back: close it.
+  for (let i = 0; i < 100 && !window.kesit; i++) {
+    document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+    await sleep(100);
+  }
+  const K = window.kesit;
   const quality = document.querySelector('.transport select');
   if (quality.value !== '1') { quality.value = '1'; quality.dispatchEvent(new Event('change')); }
   window.__t = {
@@ -644,10 +649,9 @@ scenarios.ui = () => pageChecks('ui', `
   await pick([vid, aud]);
   await type(q('speed'), 200);
   ok('200% speed halves both linked clips and rescales their keys', clip(vid).len === 60 && clip(aud).len === 60 && clip(vid).speed === 200 && clip(vid).keys.scale[0].f === 20, clip(vid).len + ' ' + JSON.stringify(clip(vid).keys.scale));
-  const boxes = () => document.querySelectorAll('.inspector input[type=checkbox]');
-  boxes()[0].click(); await sleep(40);
+  q('reverse').click(); await sleep(40);
   ok('reverse keeps the same stretch of source', clip(vid).reverse && clip(vid).offset === 118 && clip(aud).reverse, clip(vid).offset);
-  boxes()[0].click(); await sleep(40);
+  q('reverse').click(); await sleep(40);
   ok('reverse off restores the offset', !clip(vid).reverse && clip(vid).offset === 0);
   K.run('clip.speed'); await sleep(40);
   ok('Ctrl+R puts the cursor in the speed field', document.activeElement === q('speed'));
@@ -874,6 +878,68 @@ scenarios.adjust = async () => {
   check('adjust: a clip above the layer keeps its colour', near(at(e[75], 0.5, 0.5), BLUE, 8) && spread(e[75], 0, 400) < 6, at(e[75], 0.5, 0.5).join(','));
   check('adjust: position, scale and rotation of the layer are ignored', psnr(e[85], e[15]) > 35, `PSNR ${psnr(e[85], e[15]).toFixed(1)} dB against the plain grey frame`);
   check('adjust: it works on what is below it wherever it sits in the clip list', spread(e[105]) < 6, spread(e[105]).toFixed(1));
+};
+
+/** The grading controls, each against the value its formula gives. */
+scenarios.grade = async () => {
+  const files = { ...FILES, 'green.mp4': `${MEDIA}/green.mp4` };
+  const lut = `${MEDIA}/swap.cube`;
+  const grey = (offset, extra = {}) => ['ramp.mp4', { offset, freeze: true, ...extra }];
+  const bend = [[0, 0], [0.4, 0.7], [1, 1]];
+  const flat = { m: [[0, 0], [1, 1]], r: [[0, 0], [1, 1]], g: [[0, 0], [1, 1]], b: [[0, 0], [1, 1]] };
+  const steps = {
+    mid: grey(60), dark: grey(10), light: grey(150),
+    shadows: grey(60, { shadows: 100 }), highlights: grey(150, { highlights: -100 }), blacks: grey(10, { blacks: 100 }), whites: grey(150, { whites: -50 }),
+    tint: grey(60, { tint: 100 }),
+    gain: grey(60, { gainLevel: 50 }), lift: grey(60, { liftLevel: 40 }), gamma: grey(60, { gammaLevel: 100 }), gainRed: grey(60, { gainAmount: 100, gainHue: 0 }),
+    half: grey(60, { curves: { ...flat, m: [[0, 0], [1, 0.5]] } }), negative: grey(60, { curves: { ...flat, r: [[0, 1], [1, 0]] } }), bend: grey(60, { curves: { ...flat, m: bend } }),
+    hue: ['red.mp4', { hue: 120 }], pick: ['red.mp4', { pick: true, pickSat: 0 }], pickOther: ['blue.mp4', { pick: true, pickSat: 0 }],
+    vignette: grey(150, { vigAmount: -100, vigSize: 50, vigFeather: 20 }),
+    lutHalf: ['red.mp4', { lut, lutMix: 50 }],
+    cast: ['green.mp4', {}], vibrance: ['green.mp4', { vibrance: 100 }],
+    pattern: ['pattern.mp4', { offset: 10, freeze: true }], sharp: ['pattern.mp4', { offset: 10, freeze: true, sharpen: 100 }], sharpGrey: grey(60, { sharpen: 100 }),
+  };
+  const names = Object.keys(steps);
+  const frameOf = (name) => names.indexOf(name) * 10 + 5;
+  const r = await scenario('grade', `
+    const t = __t;
+    t.put(...${JSON.stringify(Object.values(steps))}.map(([name, extra], i) => t.clip('v1', name, i * 10, 10, extra)));
+  `, names.map(frameOf), { files });
+  const e = r.exported;
+  const c = (name, x = 0.5, y = 0.5) => at(e[frameOf(name)], x, y);
+  const v = (name) => c(name)[0] / 255;
+  const want = (key, name, exp, tol = 5) => check(`grade: ${name}`, near(c(key), exp.map((x) => Math.round(255 * Math.min(1, Math.max(0, x)))), tol), `${c(key).join(',')} want ${exp.map((x) => Math.round(255 * Math.min(1, Math.max(0, x)))).join(',')}`);
+  const tone = (l, sh, hi, bl, wh) => l + 0.5 * (sh * 4 * (1 - l) ** 2 * l + hi * 4 * l * l * (1 - l) + bl * (1 - l) ** 3 + wh * l ** 3);
+  const all = (x) => [x, x, x];
+  const [mid, dark, light] = [v('mid'), v('dark'), v('light')];
+  check('grade: three greys to work on', Math.abs(mid - 0.384) < 0.02 && Math.abs(dark - 0.155) < 0.02 && Math.abs(light - 0.795) < 0.02, [dark, mid, light].map((x) => x.toFixed(3)).join(' '));
+  want('shadows', 'shadows +100 lifts the lower middle', all(tone(mid, 1, 0, 0, 0)));
+  want('highlights', 'highlights -100 pulls the upper middle down', all(tone(light, 0, -1, 0, 0)));
+  want('blacks', 'blacks +100 lifts the dark end', all(tone(dark, 0, 0, 1, 0)));
+  want('whites', 'whites -50 lowers the bright end', all(tone(light, 0, 0, 0, -0.5)));
+  want('tint', 'tint +100 goes to magenta', [mid * 1.125, mid * 0.75, mid * 1.125]);
+  want('gain', 'gain level +50 multiplies by 1.5 over 2', all(mid * 1.25));
+  want('lift', 'lift level +40 raises the blacks most', all(mid + 0.1 * (1 - mid)));
+  want('gamma', 'gamma level +100 is a power of one half', all(Math.sqrt(mid)));
+  want('gainRed', 'gain wheel at red tints the highlights red', [mid * 1.3, mid * 0.85, mid * 0.85]);
+  want('half', 'a straight curve to one half halves the picture', all(mid / 2));
+  want('negative', 'a falling red curve gives a negative red channel', [1 - mid, mid, mid]);
+  const bent = await ev(`return kesit.model.curveValue(${JSON.stringify(bend)}, ${mid});`);
+  want('bend', 'a bent curve follows its own smooth line', all(bent));
+  check('grade: that bent line lies above the straight one', bent > mid + 0.2 && bent < 0.7, bent.toFixed(3));
+  want('hue', 'hue +120 turns red into green', [RED[2] / 255, RED[0] / 255, RED[1] / 255], 8);
+  const luma = (0.2126 * RED[0] + 0.7152 * RED[1] + 0.0722 * RED[2]) / 255;
+  want('pick', 'selective colour set to red takes the colour out of red', all(luma), 8);
+  check('grade: selective colour set to red leaves blue alone', near(c('pickOther'), BLUE, 8), c('pickOther').join(','));
+  check('grade: a vignette darkens the corners and leaves the middle', near(c('vignette'), c('light'), 4) && near(c('vignette', 0.3, 0.5), c('light'), 4) && c('vignette', 0.01, 0.02)[0] < 12 && c('vignette', 0.99, 0.98)[0] < 12, `${c('vignette')} / ${c('vignette', 0.01, 0.02)}`);
+  want('lutHalf', 'a LUT at 50% is half way', [(RED[0] + RED[2]) / 510, RED[1] / 255, (RED[0] + RED[2]) / 510], 8);
+  const spot = [0.156, 0.278];
+  const src = c('cast', ...spot).map((x) => x / 255);
+  const y = 0.2126 * src[0] + 0.7152 * src[1] + 0.0722 * src[2];
+  const k = 1 + (1 - (Math.max(...src) - Math.min(...src)));
+  const vib = src.map((x) => Math.round(255 * Math.min(1, Math.max(0, y + (x - y) * k))));
+  check('grade: vibrance +100 adds colour to a pale tone', near(c('vibrance', ...spot), vib, 8) && vib[1] - vib[0] > (src[1] - src[0]) * 255 * 1.5, `${c('cast', ...spot)} -> ${c('vibrance', ...spot)} want ${vib}`);
+  check('grade: sharpen raises fine detail and keeps flat areas', detail(e[frameOf('sharp')]) > detail(e[frameOf('pattern')]) * 1.1 && near(c('sharpGrey'), c('mid'), 2) && Math.abs(mean(e[frameOf('sharp')]) - mean(e[frameOf('pattern')])) < 4, `detail ${detail(e[frameOf('pattern')]).toFixed(1)} -> ${detail(e[frameOf('sharp')]).toFixed(1)}`);
 };
 
 const wanted = process.argv.slice(2);

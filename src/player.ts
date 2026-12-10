@@ -4,6 +4,7 @@ import { luts } from './luts';
 import { FrameSource, media } from './media';
 import { Clip, Sequence, audioRange, mediaFrames, seqEnd, sourceAt, stepOf, trackById, visibleClips } from './model';
 import { Renderer, composite } from './render';
+import { scopes } from './scopes';
 import { settings } from './settings';
 import { store } from './store';
 
@@ -427,6 +428,7 @@ class Player {
       const item = media.get(clip.media);
       return item?.image ?? this.readers.get(clip.id)?.cur ?? null;
     });
+    scopes.read(canvas);
   }
 
   private audioContext(): AudioContext | null {

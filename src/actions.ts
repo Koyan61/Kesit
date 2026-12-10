@@ -4,7 +4,7 @@ import { Command, register } from './keys';
 import { luts } from './luts';
 import { media } from './media';
 import {
-  Clip, Project, TrackKind, addTrack, carve, clipEnd, cloneClip, editPoints, insertGap, keyFrames, neighbour, newProject,
+  Clip, Project, TrackKind, addTrack, carve, clipEnd, cloneClip, copyLook, editPoints, insertGap, keyFrames, neighbour, newProject,
   normalizeProject, placeAdjustment, placeMedia, placeTitle, removeClips, rippleDelete, rippleRange, seqEnd, setReverse, splitAt, trackById,
   uid,
   withLinked,
@@ -15,6 +15,7 @@ import {
 } from './platform';
 import { player } from './player';
 import { bin, inspector } from './panels';
+import { scopes } from './scopes';
 import { setSetting, settings } from './settings';
 import { store } from './store';
 import { timeline, toggleSnapping } from './timeline';
@@ -215,6 +216,16 @@ function paste(insert = false): void {
   player.seek(end);
 }
 
+/** Gives the selected video clips the picture settings of the copied one. */
+function pasteAttributes(): void {
+  const from = clipboard.find((c) => trackById(store.seq, c.track)?.kind === 'video');
+  const ids = selected();
+  if (!from || !ids.size) return;
+  store.edit((s) => {
+    for (const c of s.clips) if (ids.has(c.id) && trackById(s, c.track)?.kind === 'video') copyLook(from, c);
+  });
+}
+
 function toggleLink(): void {
   const ids = selected();
   if (!ids.size) return;
@@ -378,6 +389,7 @@ export function registerCommands(): void {
     c('edit.copy', 'edit', 'copy', 'Ctrl+KeyC', () => copySelection(false)),
     c('edit.paste', 'edit', 'paste', 'Ctrl+KeyV', () => paste()),
     c('edit.pasteInsert', 'edit', 'pasteInsert', 'Ctrl+Shift+KeyV', () => paste(true)),
+    c('edit.pasteAttributes', 'edit', 'pasteLook', 'Ctrl+Alt+KeyV', pasteAttributes),
     c('edit.delete', 'edit', 'trash', 'Delete', () => deleteSelection(false)),
     c('edit.rippleDelete', 'edit', 'trash', 'Shift+Delete', () => deleteSelection(true)),
     c('edit.selectAll', 'edit', 'check', 'Ctrl+KeyA', () => store.select(store.seq.clips.map((x) => x.id))),
@@ -413,6 +425,10 @@ export function registerCommands(): void {
     c('view.zoomIn', 'view', 'zoomIn', 'Equal', () => timeline.zoomBy(1.4)),
     c('view.zoomOut', 'view', 'zoomOut', 'Minus', () => timeline.zoomBy(1 / 1.4)),
     c('view.zoomFit', 'view', 'zoomFit', 'Backslash', () => timeline.zoomFit()),
+    c('view.scopes', 'view', 'scopes', '', () => {
+      scopes.toggle();
+      player.invalidate();
+    }),
 
     c('play.toggle', 'playback', 'play', 'Space', () => player.toggle()),
     c('play.forward', 'playback', 'play', 'KeyL', () => player.shuttle(1)),

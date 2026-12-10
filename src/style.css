@@ -776,3 +776,72 @@ progress {
   background: var(--border);
   background-clip: content-box;
 }
+
+.wheels {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.wheel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.wheel input {
+  width: 58px;
+}
+
+.color-wheel {
+  border-radius: 50%;
+  cursor: crosshair;
+}
+
+.curve-editor {
+  display: block;
+  width: 100%;
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--panel-2);
+  cursor: crosshair;
+}
+
+.preview-stage {
+  position: relative;
+}
+
+.scopes {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.scopes[hidden] {
+  display: none;
+}
+
+.scopes-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+
+.scope-canvas {
+  display: block;
+  width: 256px;
+  height: 128px;
+  background: #000;
+}

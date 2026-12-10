@@ -1,11 +1,12 @@
 import {
-  ArrowLeftRight, AudioLines, BetweenVerticalStart, Blend, Check, ChevronLeft, ChevronRight, ChevronsLeftRightEllipsis,
-  Clapperboard, ClipboardPaste, ClipboardPlus, Copy, Crop, Diamond, Download, Eye, EyeOff, FilePlus2, FileUp, Film, FoldHorizontal, FolderOpen,
+  Activity, Aperture, ArrowLeftRight, AudioLines, BetweenVerticalStart, Blend, Check, ChevronLeft, ChevronRight, ChevronsLeftRightEllipsis,
+  Clapperboard, ClipboardPaste, ClipboardPlus, Copy, Crop, Crosshair, Diamond, Download, Eye, EyeOff, FilePlus2, FileUp, Film, Focus, FoldHorizontal, FolderOpen,
   FolderSearch, Gauge, Image, Images, Import, Info, Keyboard, Languages, Layers, Link2, Magnet, Maximize2, Menu, MousePointer2,
-  Move, Music, Palette, Pause, Pipette, Play, Plus, Redo2, Rewind, RotateCcw, Save, SaveAll, Scissors, Settings, SkipBack,
-  SkipForward, SlidersHorizontal, Snowflake, SquareDashed, SquareSplitHorizontal, StepBack, StepForward, Trash2, TriangleAlert, Type,
+  Move, Music, Paintbrush, Palette, Pause, Pipette, Play, Plus, Redo2, Rewind, RotateCcw, Save, SaveAll, Scissors, Settings, SkipBack,
+  SkipForward, SlidersHorizontal, Snowflake, Spline, SquareDashed, SquareSplitHorizontal, StepBack, StepForward, Trash2, TriangleAlert, Type,
   Undo2, UnfoldHorizontal, Unlink2, Volume2, VolumeX, X, ZoomIn, ZoomOut, createElement,
 } from 'lucide';
+import { curveValue } from './model';
 
 const ICONS = {
   menu: Menu, new: FilePlus2, open: FolderOpen, save: Save, saveAs: SaveAll, import: Import, sequence: Images,
@@ -19,7 +20,8 @@ const ICONS = {
   addToTimeline: ChevronsLeftRightEllipsis, title: Type, transition: Blend, crossfade: AudioLines, key: Diamond,
   keyPrev: ChevronLeft, keyNext: ChevronRight, freeze: Snowflake, reverse: Rewind, speed: Gauge, crop: Crop,
   transform: Move, lut: FileUp, roll: UnfoldHorizontal, insert: BetweenVerticalStart, pasteInsert: ClipboardPlus,
-  chroma: Pipette, mask: SquareDashed, adjust: Layers,
+  chroma: Pipette, mask: SquareDashed, adjust: Layers, wheels: Aperture, curves: Spline, pick: Crosshair,
+  vignette: Focus, scopes: Activity, pasteLook: Paintbrush,
 };
 
 export type IconName = keyof typeof ICONS;
@@ -251,4 +253,159 @@ export function select<T extends string>(value: T, options: [T, string][], onCha
     onChange(el.value as T);
   });
   return el;
+}
+
+export interface WheelOptions {
+  onInput?: (hue: number, amount: number) => void;
+  onChange: (hue: number, amount: number) => void;
+}
+
+/**
+ * A colour wheel. The direction of the dot is the hue in degrees, red to the right and turning clockwise; its
+ * distance from the middle is the amount in percent. A double click puts the dot back in the middle.
+ */
+export function colorWheel(hue: number, amount: number, o: WheelOptions): HTMLCanvasElement {
+  const size = 68;
+  const mid = size / 2;
+  const radius = mid - 3;
+  const canvas = h('canvas', { class: 'color-wheel', width: size, height: size });
+  const ctx = canvas.getContext('2d')!;
+  const paint = () => {
+    ctx.clearRect(0, 0, size, size);
+    const ring = ctx.createConicGradient(0, mid, mid);
+    ['#ff4040', '#ffff40', '#40ff40', '#40ffff', '#4040ff', '#ff40ff', '#ff4040'].forEach((c, i) => ring.addColorStop(i / 6, c));
+    ctx.beginPath();
+    ctx.arc(mid, mid, radius, 0, 2 * Math.PI);
+    ctx.fillStyle = ring;
+    ctx.fill();
+    const fade = ctx.createRadialGradient(mid, mid, 0, mid, mid, radius);
+    fade.addColorStop(0, 'rgba(128,128,128,1)');
+    fade.addColorStop(1, 'rgba(128,128,128,0)');
+    ctx.fillStyle = fade;
+    ctx.fill();
+    const angle = (hue * Math.PI) / 180;
+    const r = (amount / 100) * radius;
+    ctx.beginPath();
+    ctx.arc(mid + Math.cos(angle) * r, mid + Math.sin(angle) * r, 3.5, 0, 2 * Math.PI);
+    ctx.fillStyle = '#fff';
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 1.5;
+    ctx.fill();
+    ctx.stroke();
+  };
+  const read = (e: MouseEvent) => {
+    const box = canvas.getBoundingClientRect();
+    const x = ((e.clientX - box.left) / box.width) * size - mid;
+    const y = ((e.clientY - box.top) / box.height) * size - mid;
+    amount = Math.round(Math.min(1, Math.hypot(x, y) / radius) * 100);
+    if (amount > 0) hue = Math.round(((Math.atan2(y, x) * 180) / Math.PI + 360) % 360);
+    paint();
+    o.onInput?.(hue, amount);
+  };
+  canvas.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    read(e);
+    const up = () => {
+      removeEventListener('mousemove', read);
+      removeEventListener('mouseup', up);
+      o.onChange(hue, amount);
+    };
+    addEventListener('mousemove', read);
+    addEventListener('mouseup', up);
+  });
+  canvas.addEventListener('dblclick', () => {
+    amount = 0;
+    paint();
+    o.onChange(hue, 0);
+  });
+  paint();
+  return canvas;
+}
+
+type Point = [number, number];
+
+export interface CurveOptions {
+  onInput?: (points: Point[]) => void;
+  onChange: (points: Point[]) => void;
+}
+
+/** A tone curve: a click on the line adds a point, dragging moves one, a double click removes one. */
+export function curveEditor(points: Point[], stroke: string, o: CurveOptions): HTMLCanvasElement {
+  const w = 220;
+  const hgt = 150;
+  const grab = 9;
+  const gap = 0.02;
+  const pts = points.map((p) => [p[0], p[1]] as Point);
+  const canvas = h('canvas', { class: 'curve-editor', width: w, height: hgt });
+  const ctx = canvas.getContext('2d')!;
+  const sx = (x: number) => x * (w - 1);
+  const sy = (y: number) => (1 - y) * (hgt - 1);
+  const copy = () => pts.map((p) => [p[0], p[1]] as Point);
+  const paint = () => {
+    ctx.clearRect(0, 0, w, hgt);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(128,128,128,0.35)';
+    ctx.beginPath();
+    for (let i = 1; i < 4; i++) {
+      ctx.moveTo(sx(i / 4), 0);
+      ctx.lineTo(sx(i / 4), hgt);
+      ctx.moveTo(0, sy(i / 4));
+      ctx.lineTo(w, sy(i / 4));
+    }
+    ctx.moveTo(0, sy(0));
+    ctx.lineTo(sx(1), sy(1));
+    ctx.stroke();
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let x = 0; x < w; x++) ctx.lineTo(x, sy(curveValue(pts, x / (w - 1))));
+    ctx.stroke();
+    ctx.fillStyle = stroke;
+    for (const p of pts) {
+      ctx.beginPath();
+      ctx.arc(sx(p[0]), sy(p[1]), 4, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+  };
+  const where = (e: MouseEvent): Point => {
+    const box = canvas.getBoundingClientRect();
+    return [Math.min(1, Math.max(0, (e.clientX - box.left) / box.width)), Math.min(1, Math.max(0, 1 - (e.clientY - box.top) / box.height))];
+  };
+  const hit = (at: Point) => pts.findIndex((p) => Math.hypot(sx(p[0]) - sx(at[0]), sy(p[1]) - sy(at[1])) <= grab);
+  canvas.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const at = where(e);
+    let i = hit(at);
+    if (i < 0) {
+      i = pts.findIndex((p) => p[0] > at[0]);
+      if (i <= 0 || at[0] - pts[i - 1][0] < gap || pts[i][0] - at[0] < gap) return;
+      pts.splice(i, 0, at);
+    }
+    const move = (ev: MouseEvent) => {
+      const to = where(ev);
+      const x = i === 0 ? 0 : i === pts.length - 1 ? 1 : Math.min(pts[i + 1][0] - gap, Math.max(pts[i - 1][0] + gap, to[0]));
+      pts[i] = [x, to[1]];
+      paint();
+      o.onInput?.(copy());
+    };
+    const up = () => {
+      removeEventListener('mousemove', move);
+      removeEventListener('mouseup', up);
+      o.onChange(copy());
+    };
+    move(e);
+    addEventListener('mousemove', move);
+    addEventListener('mouseup', up);
+  });
+  canvas.addEventListener('dblclick', (e) => {
+    const i = hit(where(e));
+    if (i <= 0 || i >= pts.length - 1) return;
+    pts.splice(i, 1);
+    paint();
+    o.onChange(copy());
+  });
+  paint();
+  return canvas;
 }

@@ -8,6 +8,7 @@ import * as model from './model';
 import { baseName, isTauri, onCloseRequested, onFileDrop, setWindowTheme, setWindowTitle } from './platform';
 import { player } from './player';
 import { bin, inspector, preview, topbar } from './panels';
+import { scopes } from './scopes';
 import { onSettings, resolvedTheme, setSetting, settings } from './settings';
 import { store } from './store';
 import { timeline } from './timeline';
@@ -112,7 +113,7 @@ async function start(): Promise<void> {
   startAutosave();
   await restoreSession();
 
-  if (import.meta.env.DEV) Object.assign(window, { kesit: { store, player, media, luts, timeline, run, model, exportRoute, exportVideo, openProjectPath } });
+  if (import.meta.env.DEV) Object.assign(window, { kesit: { store, player, media, luts, timeline, scopes, run, model, exportRoute, exportVideo, openProjectPath } });
 }
 
 void start();

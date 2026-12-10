@@ -15,6 +15,11 @@ export type Align = 'left' | 'center' | 'right';
 export const BLEND_MODES = ['normal', 'darken', 'multiply', 'lighten', 'screen', 'add', 'overlay', 'softLight', 'hardLight', 'difference'] as const;
 export type BlendMode = (typeof BLEND_MODES)[number];
 export type MaskShape = 'none' | 'rect' | 'ellipse';
+export type CurveChannel = 'm' | 'r' | 'g' | 'b';
+/** Points of a tone curve, both axes from 0 to 1, in order of x. */
+export type CurvePoints = [number, number][];
+export type Curves = Record<CurveChannel, CurvePoints>;
+export type Wheel = 'lift' | 'gamma' | 'gain';
 
 export interface Key {
   /** Frames from the start of the clip; may lie outside the clip after a trim or split. */
@@ -94,8 +99,44 @@ export interface Clip {
   contrast: number;
   saturation: number;
   temperature: number;
+  /** Green to magenta, -100 to 100. */
+  tint: number;
+  /** Tone ranges, -100 to 100. */
+  highlights: number;
+  shadows: number;
+  whites: number;
+  blacks: number;
+  vibrance: number;
+  /** Degrees. */
+  hue: number;
+  sharpen: number;
+  /** Colour wheels: the direction of the tint in degrees (red at 0), its strength and a level, each in percent. */
+  liftHue: number;
+  liftAmount: number;
+  liftLevel: number;
+  gammaHue: number;
+  gammaAmount: number;
+  gammaLevel: number;
+  gainHue: number;
+  gainAmount: number;
+  gainLevel: number;
+  curves: Curves | null;
+  /** Changes one colour range only. Range and softness are degrees of hue. */
+  pick: boolean;
+  pickColor: string;
+  pickRange: number;
+  pickSoft: number;
+  pickHue: number;
+  pickSat: number;
+  pickLight: number;
+  /** Negative darkens the corners, positive lightens them. */
+  vigAmount: number;
+  vigSize: number;
+  vigFeather: number;
   /** Path of a .cube file, or empty. */
   lut: string;
+  /** How much of the LUT is mixed in, in percent. */
+  lutMix: number;
   /** Crop in percent of the source. */
   cropL: number;
   cropT: number;
@@ -157,6 +198,11 @@ const CLIP_LOOK = {
   exposure: 0, contrast: 0, saturation: 100, temperature: 0, lut: '',
   cropL: 0, cropT: 0, cropR: 0, cropB: 0, blur: 0,
   key: false, keyColor: '#00ff00', keyTolerance: 30, keySoftness: 10, keySpill: 50,
+  tint: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0, vibrance: 0, hue: 0, sharpen: 0, lutMix: 100,
+  liftHue: 0, liftAmount: 0, liftLevel: 0, gammaHue: 0, gammaAmount: 0, gammaLevel: 0, gainHue: 0, gainAmount: 0, gainLevel: 0,
+  curves: null as Curves | null,
+  pick: false, pickColor: '#ff0000', pickRange: 30, pickSoft: 15, pickHue: 0, pickSat: 100, pickLight: 0,
+  vigAmount: 0, vigSize: 50, vigFeather: 50,
   mask: 'none' as MaskShape, maskX: 50, maskY: 50, maskW: 50, maskH: 50, maskFeather: 0, maskInvert: false,
 };
 
@@ -167,6 +213,53 @@ export function makeClip(core: ClipCore): Clip {
 }
 
 export const cloneClip = (c: Clip, patch: Partial<Clip> = {}): Clip => ({ ...structuredClone(c), ...patch });
+
+const NOT_LOOK = ['speed', 'reverse', 'freeze', 'gain', 'fadeIn', 'fadeOut'];
+
+/** Gives a clip the picture settings of another one: place, colour, key, mask and the rest. */
+export function copyLook(from: Clip, to: Clip): void {
+  const src = from as unknown as Record<string, unknown>;
+  const dst = to as unknown as Record<string, unknown>;
+  for (const k of Object.keys(CLIP_LOOK)) if (!NOT_LOOK.includes(k)) dst[k] = structuredClone(src[k]);
+  for (const p of ['x', 'y', 'scale', 'rotation', 'opacity'] as KeyProp[]) {
+    if (from.keys[p]) to.keys[p] = structuredClone(from.keys[p]);
+    else delete to.keys[p];
+  }
+}
+
+export const flatCurves = (): Curves => ({ m: [[0, 0], [1, 1]], r: [[0, 0], [1, 1]], g: [[0, 0], [1, 1]], b: [[0, 0], [1, 1]] });
+
+/** The height of a tone curve at x: a smooth line through the points that never overshoots them. */
+export function curveValue(pts: CurvePoints, x: number): number {
+  const n = pts.length;
+  if (n === 0) return x;
+  if (x <= pts[0][0]) return pts[0][1];
+  if (x >= pts[n - 1][0]) return pts[n - 1][1];
+  let i = 1;
+  while (pts[i][0] < x) i++;
+  const slope = (k: number) => (pts[k + 1][1] - pts[k][1]) / (pts[k + 1][0] - pts[k][0]);
+  const tangent = (k: number) => {
+    if (k === 0) return slope(0);
+    if (k === n - 1) return slope(n - 2);
+    const a = slope(k - 1);
+    const b = slope(k);
+    return a * b <= 0 ? 0 : (2 * a * b) / (a + b);
+  };
+  const [x0, y0] = pts[i - 1];
+  const [x1, y1] = pts[i];
+  const w = x1 - x0;
+  const p = (x - x0) / w;
+  const p2 = p * p;
+  const p3 = p2 * p;
+  return clamp01((2 * p3 - 3 * p2 + 1) * y0 + (p3 - 2 * p2 + p) * tangent(i - 1) * w + (3 * p2 - 2 * p3) * y1 + (p3 - p2) * tangent(i) * w);
+}
+
+/** The three channel offsets of a colour wheel position; they add up to zero. */
+export function wheelTint(hue: number, amount: number): [number, number, number] {
+  const h = (hue * Math.PI) / 180;
+  const third = (2 * Math.PI) / 3;
+  return [Math.cos(h) * amount, Math.cos(h - third) * amount, Math.cos(h - 2 * third) * amount];
+}
 
 /** Everything the inspector's reset button puts back. */
 export function resetLook(c: Clip): void {

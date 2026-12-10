@@ -929,6 +929,93 @@ Object.assign(scenarios, {
   },
 });
 
+Object.assign(scenarios, {
+  /** Colour grading with typing, dragging on the wheels and the curve, and the scopes. */
+  async grading() {
+    await q(`return await Q.reset(${JSON.stringify({ 'red.mp4': `${CHECK_MEDIA}/red.mp4`, 'ramp.mp4': `${CHECK_MEDIA}/ramp.mp4` })}, { width: 1280, height: 720 });`);
+    await q("Q.put('v1', 'ramp.mp4', 0, 60, { offset: 60, freeze: true }); Q.put('v1', 'red.mp4', 60, 60); K.player.seek(20);");
+    const px = (f = 20, x = 0.5, y = 0.5) => q(`return await Q.pixel(${f}, ${x}, ${y});`);
+    const grey = (await px())[0];
+    await press(30, 'v1');
+    await typeIn('shadows', '100');
+    const l = grey / 255;
+    const lifted = Math.round(255 * (l + 0.5 * 4 * (1 - l) ** 2 * l));
+    check('typing Shadows 100 lifts a mid grey by its formula', Math.abs((await px())[0] - lifted) <= 3 && await prop('v1', 0, 'shadows') === 100, `${grey} -> ${(await px())[0]} want ${lifted}`);
+    await key('Ctrl+KeyZ');
+
+    // Colour wheel: drag the dot from the middle to the right edge (red), then double-click to put it back.
+    const mid = await fieldAt('gain');
+    await drag([mid, [mid[0] + 40, mid[1]]]);
+    const tinted = await px();
+    const wheel = [await prop('v1', 0, 'gainHue'), await prop('v1', 0, 'gainAmount')];
+    check('dragging the Gain wheel to the right tints the picture red', wheel[1] === 100 && (wheel[0] <= 2 || wheel[0] >= 358) && tinted[0] > tinted[1] + 25 && Math.abs(tinted[1] - tinted[2]) <= 2, `hue ${wheel[0]}, amount ${wheel[1]}, pixel ${tinted}`);
+    await click(...mid, '', 2);
+    check('a double click on the wheel takes the tint out', await prop('v1', 0, 'gainAmount') === 0 && Math.abs((await px())[0] - (await px())[1]) <= 1, await px());
+    await typeIn('gainLevel', '50');
+    check('the level under the wheel brightens by half a stop of gain', Math.abs((await px())[0] - Math.round(grey * 1.25)) <= 3, `${(await px())[0]} want ${Math.round(grey * 1.25)}`);
+    await q("K.store.edit((s) => { s.clips[0].gainLevel = 0; });");
+
+    // Curve: pull the middle of the line up.
+    await choose('r', 'm');
+    const box = await q(`const el = document.querySelector('.inspector [data-k="curve"]'); el.closest('details').open = true; el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height];`);
+    const spot = (x, y) => [box[0] + x * box[2], box[1] + (1 - y) * box[3]];
+    await drag([spot(0.5, 0.5), spot(0.5, 0.8)]);
+    const curve = await prop('v1', 0, 'curves');
+    const bent = await q(`return K.model.curveValue(${JSON.stringify(curve?.m ?? [])}, ${l});`);
+    check('dragging the curve adds a point and bends the line', curve?.m.length === 3 && Math.abs(curve.m[1][0] - 0.5) < 0.03 && Math.abs(curve.m[1][1] - 0.8) < 0.03 && Math.abs((await px())[0] - Math.round(bent * 255)) <= 3, `${JSON.stringify(curve?.m)} pixel ${(await px())[0]} want ${Math.round(bent * 255)}`);
+    const steps = await q('return K.store.undoStack.length;');
+    await click(...spot(0.5, 0.8), '', 2);
+    check('a double click on the point removes it', (await prop('v1', 0, 'curves')).m.length === 2, JSON.stringify(await prop('v1', 0, 'curves')));
+    await q('for (let i = K.store.undoStack.length; i > ' + steps + '; i--) K.store.undo(); await sleep(60);');
+    await choose('r', 'r');
+    const box2 = await q(`const el = document.querySelector('.inspector [data-k="curve"]'); el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height];`);
+    await drag([[box2[0] + 0.3 * box2[2], box2[1] + 0.7 * box2[3]], [box2[0] + 0.3 * box2[2], box2[1] + 0.9 * box2[3]]]);
+    const both = await prop('v1', 0, 'curves');
+    const red = await px();
+    check('the red channel has its own curve next to the one for all', both.m.length === 3 && both.r.length === 3 && both.g.length === 2 && red[0] < red[1] - 20, `${JSON.stringify(both.r)} pixel ${red}`);
+
+    // Vignette and paste attributes.
+    await typeIn('vigAmount', '-100');
+    const corner = await px(20, 0.01, 0.02);
+    check('a vignette of -100 blacks out the corner and leaves the middle', corner[0] < 12 && same((await px()).slice(0, 3), red.slice(0, 3)), `${corner} / ${await px()}`);
+    await key('Ctrl+KeyC');
+    await press(90, 'v1');
+    await key('Ctrl+Alt+KeyV');
+    const pasted = [await prop('v1', 60, 'vigAmount'), await prop('v1', 60, 'curves')];
+    check('Ctrl+Alt+V gives another clip the copied look', pasted[0] === -100 && same(pasted[1], both), JSON.stringify(pasted[0]));
+    await key('Ctrl+KeyZ');
+
+    // Selective colour on the red clip.
+    await clickOn('.inspector [data-k="pick"]');
+    await typeIn('pickSat', '0');
+    const picked = await px(80);
+    check('selective colour set to red with saturation 0 greys the red clip', Math.abs(picked[0] - picked[1]) <= 3 && Math.abs(picked[1] - picked[2]) <= 3 && picked[0] > 50 && picked[0] < 90, picked);
+    await key('Ctrl+KeyZ'); await key('Ctrl+KeyZ');
+
+    // Scopes.
+    for (let i = 0; i < 3; i++) await clickOn('.transport .btn', 'Scopes');
+    const panels = await q("return [document.querySelectorAll('.scopes').length, document.querySelectorAll('.scopes:not([hidden])').length];");
+    check('the Scopes button shows and hides one panel', same(panels, [1, 1]), panels);
+    await px(80);
+    // The brightest value of each channel in a small block of the scope.
+    const scope = (x, y, w = 1, h = 1) => q(`K.player.tick(); const d = K.scopes.canvas.getContext('2d').getImageData(${x}, ${y}, ${w}, ${h}).data; const m = [0, 0, 0]; for (let i = 0; i < d.length; i += 4) for (let c = 0; c < 3; c++) m[c] = Math.max(m[c], d[i + c]); return m;`);
+    const wave = [await scope(128, 89, 1, 6), await scope(128, 20, 1, 40)];
+    check('the waveform shows a red picture as one line at its brightness', wave[0][0] > 200 && wave[1][0] < 80, wave.join(' / '));
+    await q("const sel = document.querySelector('.scopes select'); sel.value = 'histogram'; sel.dispatchEvent(new Event('change')); await sleep(60);");
+    const hist = [await scope(250, 127, 6, 1), await scope(100, 127, 40, 1), await scope(0, 127)];
+    check('the histogram puts red at the top end and blue at zero', hist[0][0] > 150 && hist[0][2] < 20 && hist[1].every((v) => v < 20) && hist[2][2] > 150, hist.join(' / '));
+    await q("const sel = document.querySelector('.scopes select'); sel.value = 'vector'; sel.dispatchEvent(new Event('change')); await sleep(60);");
+    const lit = await q("const d = K.scopes.canvas.getContext('2d').getImageData(0, 0, 256, 128).data; let n = 0, sx = 0, sy = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 120) { n++; sx += (i / 4) % 256; sy += Math.floor(i / 4 / 256); } return [n, sx / n, sy / n];");
+    check('the vectorscope puts red up and to the left of the middle', lit[0] > 0 && lit[1] < 128 && lit[2] < 64, lit);
+    await clickOn('.transport .btn', 'Scopes');
+
+    await key('Ctrl+Comma');
+    const rows = await q("return [...document.querySelectorAll('dialog .key-row .key-name')].map((r) => r.textContent);");
+    check('the new commands can be rebound', ['Adjustment layer', 'Paste attributes', 'Scopes'].every((n) => rows.includes(n)), rows.length);
+    await key('Escape');
+  },
+});
+
 const wanted = process.argv.slice(2);
 for (const [name, run] of Object.entries(scenarios)) {
   if (wanted.length && !wanted.includes(name)) continue;

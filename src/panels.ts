@@ -3,17 +3,18 @@ import { hint, run } from './keys';
 import { luts } from './luts';
 import { MediaItem, media } from './media';
 import {
-  Align, BLEND_MODES, BlendMode, Clip, Ease, KeyProp, MaskShape, Sequence, Transition, TransitionKind, clipById, fitToSource, formatTimecode, keyAt,
+  Align, BLEND_MODES, BlendMode, Clip, CurveChannel, CurvePoints, Ease, KeyProp, MaskShape, Wheel, flatCurves, Sequence, Transition, TransitionKind, clipById, fitToSource, formatTimecode, keyAt,
   mediaFrames, removeKey, resetLook, seqEnd, setKey, setReverse, setSpeed, trackById, valueAt,
 } from './model';
 import { baseName } from './platform';
 import { player } from './player';
+import { scopes } from './scopes';
 import { setSetting, settings } from './settings';
 import { store } from './store';
 import { timeline } from './timeline';
 import {
-  IconName, NumberOptions, button, checkbox, colorInput, field, h, icon, numberInput, select, showMenu, slider, textArea,
-  textInput,
+  IconName, NumberOptions, button, checkbox, colorInput, colorWheel, curveEditor, field, h, icon, numberInput, select, showMenu,
+  slider, textArea, textInput,
 } from './ui';
 
 const cmdButton = (id: string, iconName: IconName, cls = '') => {
@@ -178,12 +179,12 @@ class Preview {
     });
     quality.title = t('preview.quality');
     return h('section', { class: 'preview' },
-      h('div', { class: 'preview-stage' }, this.canvas),
+      h('div', { class: 'preview-stage' }, this.canvas, scopes.build()),
       h('div', { class: 'transport' },
         this.time, h('div', { class: 'spacer' }),
         cmdButton('play.start', 'toStart'), cmdButton('play.stepBack', 'stepBack'), this.playSlot,
         cmdButton('play.stepForward', 'stepForward'), cmdButton('play.end', 'toEnd'),
-        h('div', { class: 'spacer' }), field(t('preview.quality'), quality)));
+        h('div', { class: 'spacer' }), cmdButton('view.scopes', 'scopes'), field(t('preview.quality'), quality)));
   }
 
   update(): void {
@@ -204,6 +205,7 @@ const FONTS = [
   'Consolas', 'Courier New', 'Comic Sans MS',
 ];
 const round2 = (v: number) => Math.round(v * 100) / 100;
+const CURVE_COLOURS: Record<CurveChannel, string> = { m: '#c8c8c8', r: '#ff5a5a', g: '#4fd26b', b: '#5a8cff' };
 
 type Change = (c: Clip, s: Sequence) => void;
 
@@ -212,6 +214,7 @@ class Inspector {
   private open = new Set(['title', 'transform', 'audio']);
   /** Interpolation given to new keys. */
   private ease: Ease = 'linear';
+  private curveChannel: CurveChannel = 'm';
   private busy = false;
   private timer = 0;
 
@@ -386,6 +389,77 @@ class Inspector {
         ...side('transIn', t('transition.start')), ...side('transOut', t('transition.end')));
     };
 
+    const colour = (list: Clip[]): (Node | false)[] => {
+      const c0 = list[0];
+      const paths = [...new Set(store.seq.clips.map((c) => c.lut).filter(Boolean))];
+      const wheel = (which: Wheel) => {
+        const hue = `${which}Hue` as const;
+        const amount = `${which}Amount` as const;
+        const level = `${which}Level` as const;
+        const set = (hv: number, av: number) => each(list, (c) => {
+          c[hue] = hv;
+          c[amount] = av;
+        });
+        const disc = colorWheel(c0[hue], c0[amount], { onInput: (hv, av) => this.live(set(hv, av)), onChange: (hv, av) => this.commit(set(hv, av)) });
+        disc.dataset.k = which;
+        disc.title = t(`wheels.${which}Hint`);
+        const box = keyed(numberInput(c0[level], bound(list, (c, v) => (c[level] = v), { min: -100, max: 100 })), level);
+        box.title = t('wheels.level');
+        return h('div', { class: 'wheel' }, h('span', null, t(`wheels.${which}`)), disc, box);
+      };
+      const channel = this.curveChannel;
+      const setCurve = (pts: CurvePoints) => each(list, (c) => {
+        c.curves = { ...(c.curves ?? flatCurves()), [channel]: pts };
+      });
+      const editor = curveEditor((c0.curves ?? flatCurves())[channel], CURVE_COLOURS[channel], {
+        onInput: (pts) => this.live(setCurve(pts)), onChange: (pts) => this.commit(setCurve(pts)),
+      });
+      editor.dataset.k = 'curve';
+      editor.title = t('curves.hint');
+      return [
+        section('colour', 'palette', t('inspector.colour'),
+          slide('exposure', t('colour.exposure'), c0.exposure, list, { min: -3, max: 3, step: 0.05 }, (c, v) => (c.exposure = v)),
+          slide('contrast', t('colour.contrast'), c0.contrast, list, { min: -100, max: 100 }, (c, v) => (c.contrast = v)),
+          slide('highlights', t('colour.highlights'), c0.highlights, list, { min: -100, max: 100 }, (c, v) => (c.highlights = v)),
+          slide('shadows', t('colour.shadows'), c0.shadows, list, { min: -100, max: 100 }, (c, v) => (c.shadows = v)),
+          slide('whites', t('colour.whites'), c0.whites, list, { min: -100, max: 100 }, (c, v) => (c.whites = v)),
+          slide('blacks', t('colour.blacks'), c0.blacks, list, { min: -100, max: 100 }, (c, v) => (c.blacks = v)),
+          slide('temperature', t('colour.temperature'), c0.temperature, list, { min: -100, max: 100 }, (c, v) => (c.temperature = v)),
+          slide('tint', t('colour.tint'), c0.tint, list, { min: -100, max: 100 }, (c, v) => (c.tint = v)),
+          slide('saturation', t('colour.saturation'), c0.saturation, list, { min: 0, max: 200 }, (c, v) => (c.saturation = v)),
+          slide('vibrance', t('colour.vibrance'), c0.vibrance, list, { min: -100, max: 100 }, (c, v) => (c.vibrance = v)),
+          slide('hue', t('colour.hue'), c0.hue, list, { min: -180, max: 180 }, (c, v) => (c.hue = v)),
+          slide('sharpen', t('colour.sharpen'), c0.sharpen, list, { min: 0, max: 100 }, (c, v) => (c.sharpen = v)),
+          field(t('colour.lut'), select(c0.lut, [['', t('colour.noLut')], ...paths.map((p) => [p, baseName(p)] as [string, string])],
+            (v) => store.edit(each(list, (c) => (c.lut = v))))),
+          !!c0.lut && slide('lutMix', t('colour.lutMix'), c0.lutMix, list, { min: 0, max: 100 }, (c, v) => (c.lutMix = v)),
+          !!c0.lut && luts.missing(c0.lut) && h('p', { class: 'hint' }, t('colour.lutMissing')),
+          cmdButton('clip.loadLut', 'lut')),
+        section('wheels', 'wheels', t('inspector.wheels'), h('div', { class: 'wheels' }, wheel('lift'), wheel('gamma'), wheel('gain'))),
+        section('curves', 'curves', t('inspector.curves'),
+          field(t('curves.channel'), select<CurveChannel>(channel, [
+            ['m', t('curves.master')], ['r', t('curves.red')], ['g', t('curves.green')], ['b', t('curves.blue')],
+          ], (v) => {
+            this.curveChannel = v;
+            this.render();
+          })),
+          editor,
+          button({ icon: 'reset', label: t('curves.reset'), onClick: () => store.edit(each(list, (c) => (c.curves = null))) })),
+        section('pick', 'pick', t('inspector.pick'),
+          tick('pick', t('pick.on'), c0.pick, list, (c, v) => (c.pick = v)),
+          field(t('pick.color'), colorInput(c0.pickColor, text(list, (c, v) => (c.pickColor = v)))),
+          slide('pickRange', t('pick.range'), c0.pickRange, list, { min: 0, max: 180 }, (c, v) => (c.pickRange = v)),
+          slide('pickSoft', t('pick.soft'), c0.pickSoft, list, { min: 0, max: 90 }, (c, v) => (c.pickSoft = v)),
+          slide('pickHue', t('pick.hue'), c0.pickHue, list, { min: -180, max: 180 }, (c, v) => (c.pickHue = v)),
+          slide('pickSat', t('pick.sat'), c0.pickSat, list, { min: 0, max: 200 }, (c, v) => (c.pickSat = v)),
+          slide('pickLight', t('pick.light'), c0.pickLight, list, { min: -100, max: 100 }, (c, v) => (c.pickLight = v))),
+        section('vignette', 'vignette', t('inspector.vignette'),
+          slide('vigAmount', t('vignette.amount'), c0.vigAmount, list, { min: -100, max: 100 }, (c, v) => (c.vigAmount = v)),
+          slide('vigSize', t('vignette.size'), c0.vigSize, list, { min: 0, max: 100 }, (c, v) => (c.vigSize = v)),
+          slide('vigFeather', t('vignette.feather'), c0.vigFeather, list, { min: 0, max: 100 }, (c, v) => (c.vigFeather = v))),
+      ];
+    };
+
     const name = first.title ? first.title.text.split('\n')[0] : first.adjust ? t('adjust.name') : media.get(first.media)?.ref.name ?? '';
     const out: (Node | null | false | undefined)[] = [
       h('h4', null, clips.length > 2 ? t('inspector.clips', { count: clips.length }) : name),
@@ -431,7 +505,7 @@ class Inspector {
           num('cropR', t('crop.right'), v0.cropR, video, { min: 0, max: 100 }, (c, v) => (c.cropR = v)),
           num('cropB', t('crop.bottom'), v0.cropB, video, { min: 0, max: 100 }, (c, v) => (c.cropB = v)),
           slide('blur', t('inspector.blur'), v0.blur, video, { min: 0, max: 200 }, (c, v) => (c.blur = v))),
-        this.colour(video, slide, section, each),
+        ...colour(video),
         section('mask', 'mask', t('inspector.mask'),
           field(t('mask.shape'), select<MaskShape>(v0.mask, [['none', t('mask.none')], ['rect', t('mask.rect')], ['ellipse', t('mask.ellipse')]],
             (v) => this.commit(each(video, (c) => (c.mask = v))))),
@@ -469,7 +543,7 @@ class Inspector {
           setSpeed(s, c, v);
           fitToSource(c, frames(c, s));
         }),
-        field(t('inspector.reverse'), checkbox(timed[0].reverse, (v) => this.commit(each(timed, (c) => setReverse(c, v))))),
+        tick('reverse', t('inspector.reverse'), timed[0].reverse, timed, (c, v) => setReverse(c, v)),
         !!sounding.length && field(t('inspector.keepPitch'), checkbox(sounding[0].keepPitch, (v) => this.commit(each(sounding, (c) => (c.keepPitch = v))))),
         !!moving.length && field(t('inspector.freeze'), checkbox(moving[0].freeze, (v) => this.commit(each(moving, (c, s) => {
           c.freeze = v;
@@ -492,25 +566,6 @@ class Inspector {
         h('div', { class: 'row' }, cmdButton('key.prev', 'keyPrev'), cmdButton('key.next', 'keyNext'))),
       button({ icon: 'reset', label: t('inspector.reset'), onClick: () => store.edit(each(clips, (c) => resetLook(c))) }));
     return out.filter((p): p is Node => !!p);
-  }
-
-  private colour(
-    video: Clip[],
-    slide: (key: string, label: string, value: number, list: Clip[], o: { min: number; max: number; step?: number }, set: (c: Clip, v: number) => void) => Node,
-    section: (id: string, iconName: IconName, title: string, ...children: (Node | null | false)[]) => Node,
-    each: (list: Clip[], fn: Change) => (s: Sequence) => void,
-  ): Node {
-    const v0 = video[0];
-    const paths = [...new Set(store.seq.clips.map((c) => c.lut).filter(Boolean))];
-    return section('colour', 'palette', t('inspector.colour'),
-      slide('exposure', t('colour.exposure'), v0.exposure, video, { min: -3, max: 3, step: 0.05 }, (c, v) => (c.exposure = v)),
-      slide('contrast', t('colour.contrast'), v0.contrast, video, { min: -100, max: 100 }, (c, v) => (c.contrast = v)),
-      slide('saturation', t('colour.saturation'), v0.saturation, video, { min: 0, max: 200 }, (c, v) => (c.saturation = v)),
-      slide('temperature', t('colour.temperature'), v0.temperature, video, { min: -100, max: 100 }, (c, v) => (c.temperature = v)),
-      field(t('colour.lut'), select(v0.lut, [['', t('colour.noLut')], ...paths.map((p) => [p, baseName(p)] as [string, string])],
-        (v) => store.edit(each(video, (c) => (c.lut = v))))),
-      !!v0.lut && luts.missing(v0.lut) && h('p', { class: 'hint' }, t('colour.lutMissing')),
-      cmdButton('clip.loadLut', 'lut'));
   }
 }
 
