@@ -29,6 +29,8 @@ export interface AudioJob {
   /** Awaited after each scheduled piece so a live player does not decode far ahead. */
   pace?: (when: number) => Promise<void>;
   onNode?: (node: AudioBufferSourceNode) => void;
+  /** Extra gain by timeline frame, on top of the clip's own volume. */
+  scale?: ((frame: number) => number) | null;
 }
 
 /** The source audio between two times as one buffer, silent where the file has nothing. */
@@ -107,7 +109,7 @@ export async function playClip(job: AudioJob): Promise<void> {
   for (let i = 0; i < points; i++) {
     const p = i / (points - 1);
     const frame = (shuttle > 0 ? a + (b - a) * p : b - (b - a) * p) * fps;
-    curve[i] = level(frame) * (squeeze?.(frame) ?? 1) * (duck?.(frame) ?? 1);
+    curve[i] = level(frame) * (squeeze?.(frame) ?? 1) * (duck?.(frame) ?? 1) * (job.scale?.(frame) ?? 1);
   }
   gain.gain.setValueCurveAtTime(curve, Math.max(at(shuttle > 0 ? a : b), ctx.currentTime), (b - a) / Math.abs(shuttle));
   // Equaliser: a shelf for the lows, a band in the middle, a shelf for the highs.

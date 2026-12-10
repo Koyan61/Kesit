@@ -13,6 +13,7 @@
   --clip-image: #8e5bd6;
   --clip-title: #c4852a;
   --clip-adjust: #7d8597;
+  --clip-nest: #5d8f3a;
   --hover: rgba(255, 255, 255, 0.07);
   color-scheme: dark;
 }
@@ -32,6 +33,7 @@
   --clip-image: #9a6be0;
   --clip-title: #d2953a;
   --clip-adjust: #8f98ab;
+  --clip-nest: #6ba045;
   --hover: rgba(0, 0, 0, 0.06);
   color-scheme: light;
 }
@@ -844,4 +846,11 @@ progress {
   width: 256px;
   height: 128px;
   background: #000;
+}
+
+.nest-name {
+  align-self: center;
+  padding: 0 6px;
+  font-size: 12px;
+  color: var(--muted);
 }

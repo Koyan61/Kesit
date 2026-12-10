@@ -115,8 +115,8 @@ await ev(`
       for (let i = 0; i < 120; i++) {
         K.player.tick();
         await sleep(40);
-        const vis = K.model.visibleClips(seq, frame).filter((c) => K.media.get(c.media)?.vSink);
-        const ok = vis.every((c) => { const r = K.player.readers.get(c.id); return r && r.cur && !r.seekBusy && r.seekWant === null; });
+        const vis = K.model.visibleLeaves(seq, frame, K.store.nests).filter((l) => K.media.get(l.clip.media)?.vSink);
+        const ok = vis.every((l) => { const r = K.player.readers.get(l.key); return r && r.cur && !r.seekBusy && r.seekWant === null; });
         if (ok && i > 1) break;
       }
       K.player.tick();
@@ -127,7 +127,7 @@ await ev(`
       return o.toDataURL('image/png');
     },
     async export(path, width = ${W}, height = ${H}, codec = 'avc', bitrate = 20e6) {
-      const seq = structuredClone(K.store.seq);
+      const seq = structuredClone(K.store.view);
       const t0 = performance.now();
       const ok = await K.exportVideo(seq, { path, width, height, bitrate, codec, from: 0, to: K.model.seqEnd(seq) }, () => {}, () => false);
       return { ok, ms: Math.round(performance.now() - t0), frames: K.model.seqEnd(seq) };
@@ -1029,6 +1029,51 @@ scenarios.sound = async () => {
   check('sound: the compressor turns a loud tone down by its ratio', over > 6 && Math.abs(comp[0] + over * 0.75) < 1, `${comp[0].toFixed(1)} dB, want ${(-over * 0.75).toFixed(1)} (${over.toFixed(1)} dB over the threshold at 4:1)`);
   check('sound: a tone at the threshold passes untouched', Math.abs(comp[1] + 12) < 1.2, `${comp[1].toFixed(1)} dB for a clip at -12 dB`);
   check('sound: make-up gain is added after it', Math.abs(comp[2] - 6) < 1, `${comp[2].toFixed(1)} dB`);
+};
+
+/** Nested sequences: the same nest shown twice at once, trimmed, see-through, nested again, with its sound. */
+scenarios.nest = async () => {
+  const r = await scenario('nest', `
+    const t = __t, M = kesit.model, S = kesit.store;
+    const nest = (ids, name) => { let made; S.edit((s, root) => { made = M.nestClips(s, root, new Set(ids), name); }); return made.map((id) => M.clipById(S.seq, id)); };
+    const ramp = nest(t.put(t.clip('v1', 'ramp.mp4', 0, 90, { link: 'L' }), t.clip('a1', 'ramp.mp4', 0, 90, { link: 'L' })), 'Ramp');
+    const id = ramp[0].nest;
+    t.put(t.clip('v2', '', 0, 60, { nest: id, offset: 20, scale: 50 }),
+          t.clip('v1', '', 120, 40, { nest: id, offset: 30 }), t.clip('a1', '', 120, 40, { nest: id, offset: 30, gain: -6 }),
+          t.clip('v1', 'ramp.mp4', 200, 60), t.clip('a1', 'ramp.mp4', 200, 60),
+          t.clip('v1', 'red.mp4', 300, 30));
+    const hole = nest(t.put(t.clip('v2', 'blue.mp4', 300, 30, { scale: 50 })), 'Hole');
+    const twice = nest([hole[0].id], 'Twice');
+    nest(t.put(t.clip('v1', 'pattern.mp4', 400, 30), t.clip('v2', '', 400, 30, { adjust: true, saturation: 0 }), t.clip('v2', 'red.mp4', 430, 30, { blend: 'multiply' }), t.clip('v1', 'ramp.mp4', 430, 30, { offset: 60, freeze: true })), 'Grey');
+    window.__nest = { linked: ramp.length === 2 && ramp[0].link === ramp[1].link && !!ramp[0].link, lay: S.seq.clips.filter((c) => c.nest).map((c) => c.track + ':' + c.start + '+' + c.len).join(' '),
+      names: Object.values(S.nests).map((n) => n.name).join(','), inner: S.nests[id].clips.map((c) => c.track + ':' + c.start + '+' + c.len).join(' ') };
+  `, [10, 130, 210, 310, 410, 445]);
+  const info = await ev('return window.__nest;');
+  check('nest: the clips move into a sequence of their own, shown by a linked pair in their place', info.linked && info.inner === 'v1:0+90 a1:0+90' && info.lay.startsWith('v1:0+90 a1:0+90'), JSON.stringify(info));
+  const e = r.exported;
+  const grey = (n) => ((40 + n - 16) * 255) / 219;
+  const corner = at(e[10], 0.1, 0.1)[0], small = at(e[10], 0.5, 0.5)[0];
+  check('nest: the same nest shown twice at once shows two different frames', Math.abs(corner - grey(10)) < 2.5 && Math.abs(small - grey(30)) < 2.5, `big ${corner} want ${grey(10).toFixed(1)}, small ${small} want ${grey(30).toFixed(1)}`);
+  check('nest: a nest clip trimmed at its head starts later in the nest', Math.abs(mean(e[130]) - grey(40)) < 2.5, `${mean(e[130]).toFixed(1)} want ${grey(40).toFixed(1)}`);
+  check('nest: the picture through a nest equals the clip on its own', Math.abs(at(e[10], 0.1, 0.1)[0] - at(e[210], 0.1, 0.1)[0]) <= 2);
+  check('nest: a nest is see-through where it is empty, also when nested twice', near(at(e[310], 0.5, 0.5), BLUE, 8) && near(at(e[310], 0.1, 0.1), RED, 8) && near(at(e[310], 0.9, 0.9), RED, 8), `${at(e[310], 0.5, 0.5)} / ${at(e[310], 0.1, 0.1)}`);
+  let spread = 0;
+  for (let i = 0; i < e[410].length; i += 33) spread += Math.max(e[410][i], e[410][i + 1], e[410][i + 2]) - Math.min(e[410][i], e[410][i + 1], e[410][i + 2]);
+  check('nest: an adjustment layer inside a nest works on the nest only', spread / Math.ceil(e[410].length / 33) < 6, (spread / Math.ceil(e[410].length / 33)).toFixed(1));
+  const g = grey(60) / 255;
+  check('nest: a blend mode inside a nest works on the clips of the nest', near(at(e[445], 0.5, 0.5), RED.map((v) => Math.round(v * g)), 8), at(e[445], 0.5, 0.5).join(','));
+  const a = r.audio();
+  const hz = (t) => freq(a, t - 0.02, t + 0.02);
+  check('nest: the sound of a nest plays, and from the right place when trimmed', Math.abs(hz(0.5) - 400) < 25 && Math.abs(hz(4.5) - 600) < 25 && Math.abs(hz(200 / 30 + 0.5) - 400) < 25, `${hz(0.5).toFixed(0)} Hz at 0.5 s, ${hz(4.5).toFixed(0)} Hz at 4.5 s`);
+  const level = 20 * Math.log10(rms(a, 4.4, 4.6) / rms(a, 1.4, 1.6));
+  check('nest: the volume of the nest clip is applied to what is inside', Math.abs(level + 6) < 1 && Math.abs(20 * Math.log10(rms(a, 0.4, 0.6) / rms(a, 200 / 30 + 0.4, 200 / 30 + 0.6))) < 0.5, `${level.toFixed(1)} dB`);
+  const kept = await ev(`
+    const p = JSON.parse(JSON.stringify(kesit.store.project));
+    p.seq.nests.orphan = { ...Object.values(p.seq.nests)[0], clips: [] };
+    const q = kesit.model.normalizeProject(p);
+    return [Object.keys(q.seq.nests).length, 'orphan' in q.seq.nests, Object.values(q.seq.nests).every((n) => n.clips.every((c) => c.blend && c.nest !== undefined))];
+  `);
+  check('nest: nested sequences are saved with the project; unused ones are dropped on opening', kept[0] === 4 && !kept[1] && kept[2], kept.join(' '));
 };
 
 const wanted = process.argv.slice(2);

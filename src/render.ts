@@ -1,9 +1,10 @@
 import type { VideoSample } from 'mediabunny';
 import { Lut, luts } from './luts';
-import { BLEND_MODES, Clip, Layer, Sequence, Title, curveValue, valueAt, videoAt, visibleClips, wheelTint } from './model';
+import { BLEND_MODES, Clip, Layer, NEST_DEPTH, Nests, Sequence, Title, curveValue, sourceAt, valueAt, videoAt, visibleClips, wheelTint } from './model';
 
 export type Drawable = VideoSample | ImageBitmap;
-export type Source = (clip: Clip) => Drawable | null;
+/** Gives the decoded picture of a clip. The key tells apart the same clip shown through different nests. */
+export type Source = (clip: Clip, key: string) => Drawable | null;
 
 const VERTEX = `#version 300 es
 layout(location = 0) in vec2 aPos;
@@ -221,6 +222,8 @@ void main() {
 const IDENTITY = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
 /** Maps the unit square straight onto the whole target. */
 const FULL = new Float32Array([2, 0, 0, 0, 2, 0, -1, -1, 1]);
+/** Reads an off-screen picture, which is stored bottom row first, from the top. */
+const FLIP = new Float32Array([1, 0, 0, 0, -1, 0, 0, 1, 1]);
 const BLUR_SIGMA_TEXELS = 4;
 
 interface Program {
@@ -255,6 +258,10 @@ interface View {
   seq: Sequence;
   frame: number;
   source: Source;
+  nests: Nests;
+  /** Ids of the nest clips this view is drawn inside, each followed by a slash. */
+  prefix: string;
+  depth: number;
 }
 
 /** Texture matrix that undoes the rotation and flip a video frame is stored with. */
@@ -332,6 +339,7 @@ export class Renderer {
   private lutTextures = new Map<string, { lut: Lut; tex: WebGLTexture }>();
   private curveTextures = new Map<string, { from: string; tex: WebGLTexture; seen: number }>();
   private frameNo = 0;
+  private nestSeen = new Map<string, number>();
 
   /** `keep` leaves the finished picture readable after drawing, which encoding a frame needs. */
   constructor(canvas: HTMLCanvasElement | OffscreenCanvas, keep = false) {
@@ -474,7 +482,7 @@ export class Renderer {
       const title = clip.title;
       upload = () => gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, titleCanvas(title, cw, ch, cw / w));
     } else {
-      const src = view.source(clip);
+      const src = view.source(clip, view.prefix + clip.id);
       if (!src) return null;
       from = src;
       if ('displayWidth' in src) {
@@ -492,10 +500,10 @@ export class Renderer {
         upload = () => gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
       }
     }
-    let pic = this.pictures.get(clip.id);
+    let pic = this.pictures.get(view.prefix + clip.id);
     if (!pic) {
       pic = { tex: this.texture(), from: null, w, h, texMat, seen: 0 };
-      this.pictures.set(clip.id, pic);
+      this.pictures.set(view.prefix + clip.id, pic);
     }
     if (pic.from !== from) {
       gl.bindTexture(gl.TEXTURE_2D, pic.tex);
@@ -562,7 +570,7 @@ export class Renderer {
 
   /** The picture drawn so far, as the picture of an adjustment layer. */
   private backdrop(view: View, under: Target): Picture {
-    const copy = this.snapshot(under, 'adjust');
+    const copy = this.snapshot(under, `adjust${view.depth}`);
     const { seq, k } = view;
     // From the sequence frame (top-left origin) to the copy (bottom-left origin, letterbox included).
     const texMat = new Float32Array([
@@ -573,13 +581,31 @@ export class Renderer {
     return { tex: copy.tex, from: null, w: seq.width, h: seq.height, texMat, seen: this.frameNo };
   }
 
+  /** The frame of a nested sequence that a clip shows, drawn into a picture of its own. */
+  private nested(clip: Clip, view: View): Picture | null {
+    const inner = view.nests[clip.nest];
+    if (!inner || view.depth >= NEST_DEPTH) return null;
+    const key = view.prefix + clip.id;
+    const width = Math.max(1, Math.round(inner.width * view.k));
+    const height = Math.max(1, Math.round(inner.height * view.k));
+    const sub: View = {
+      width, height, k: view.k, ox: 0, oy: 0, seq: inner, frame: Math.round(sourceAt(clip, view.frame)), source: view.source,
+      nests: view.nests, prefix: `${key}/`, depth: view.depth + 1,
+    };
+    const name = `nest:${key}`;
+    const target = this.clear(this.target(name, width, height), sub);
+    this.nestSeen.set(name, this.frameNo);
+    this.drawTracks(sub, target);
+    return { tex: target.tex, from: null, w: inner.width, h: inner.height, texMat: FLIP, seen: this.frameNo };
+  }
+
   /** Draws one clip onto `target`. `under` is the picture below it, which an adjustment layer works on. */
   private drawLayer(layer: Layer, view: View, target: Target | null, under: Target | null): void {
     const gl = this.gl;
     const { clip } = layer;
     const { seq, k } = view;
     if (clip.adjust && !under) return;
-    const pic = clip.adjust ? this.backdrop(view, under!) : this.picture(clip, view);
+    const pic = clip.adjust ? this.backdrop(view, under!) : clip.nest ? this.nested(clip, view) : this.picture(clip, view);
     if (!pic) return;
     const local = view.frame - clip.start;
     const opacity = Math.min(1, Math.max(0, valueAt(clip, 'opacity', local) / 100)) * layer.alpha;
@@ -732,14 +758,14 @@ export class Renderer {
       if (!shown) continue;
       const lead = shown.layers[shown.mix !== null && shown.mix >= 0.5 ? 1 : 0].clip;
       const mode = dest ? BLEND_MODES.indexOf(lead.blend) : 0;
-      const out = mode > 0 ? this.clear(this.target('layer', width, height), view) : dest;
+      const out = mode > 0 ? this.clear(this.target(`layer${view.depth}`, width, height), view) : dest;
       if (shown.mix === null) {
         for (const layer of shown.layers) this.drawLayer(layer, view, out, dest);
       } else {
         // A cross dissolve: both sides are drawn on their own, then blended onto the picture.
-        const a = this.clear(this.target('mixA', width, height), view);
+        const a = this.clear(this.target(`mixA${view.depth}`, width, height), view);
         this.drawLayer(shown.layers[0], view, a, dest);
-        const b = this.clear(this.target('mixB', width, height), view);
+        const b = this.clear(this.target(`mixB${view.depth}`, width, height), view);
         this.drawLayer(shown.layers[1], view, b, dest);
         gl.useProgram(this.mix.id);
         gl.uniform1f(this.mix.u.uMix, shown.mix);
@@ -748,7 +774,7 @@ export class Renderer {
         this.bindPair(a.tex, null);
       }
       if (mode > 0 && out && dest) {
-        const under = this.snapshot(dest, 'under');
+        const under = this.snapshot(dest, `under${view.depth}`);
         gl.useProgram(this.blend.id);
         gl.uniform1i(this.blend.u.uMode, mode);
         this.bindPair(under.tex, out.tex);
@@ -758,11 +784,11 @@ export class Renderer {
     }
   }
 
-  draw(width: number, height: number, seq: Sequence, frame: number, source: Source): void {
+  draw(width: number, height: number, seq: Sequence, frame: number, source: Source, nests: Nests): void {
     const gl = this.gl;
     this.frameNo++;
     const k = Math.min(width / seq.width, height / seq.height);
-    const view: View = { width, height, k, ox: (width - seq.width * k) / 2, oy: (height - seq.height * k) / 2, seq, frame, source };
+    const view: View = { width, height, k, ox: (width - seq.width * k) / 2, oy: (height - seq.height * k) / 2, seq, frame, source, nests, prefix: '', depth: 0 };
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, width, height);
     gl.disable(gl.SCISSOR_TEST);
@@ -781,6 +807,14 @@ export class Renderer {
       this.pass(this.blur, null, view, FULL, IDENTITY, [0, 0, 1, 1], false);
     }
 
+    for (const [name, seen] of this.nestSeen) {
+      const target = this.targets.get(name);
+      if (seen === this.frameNo || !target) continue;
+      gl.deleteFramebuffer(target.fb);
+      gl.deleteTexture(target.tex);
+      this.targets.delete(name);
+      this.nestSeen.delete(name);
+    }
     for (const [id, curve] of this.curveTextures) {
       if (curve.seen !== this.frameNo) {
         gl.deleteTexture(curve.tex);
@@ -798,5 +832,5 @@ export class Renderer {
 
 /** Draws one frame of the sequence. The preview and the export both draw through here. */
 export function composite(renderer: Renderer, width: number, height: number, seq: Sequence, frame: number, source: Source): void {
-  renderer.draw(width, height, seq, frame, source);
+  renderer.draw(width, height, seq, frame, source, seq.nests ?? {});
 }

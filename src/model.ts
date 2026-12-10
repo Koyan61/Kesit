@@ -167,6 +167,8 @@ export interface Clip {
   title: Title | null;
   /** An adjustment layer: it has no picture of its own, its colour, LUT and blur change what is under it. */
   adjust: boolean;
+  /** Id of the nested sequence this clip shows, or empty. */
+  nest: string;
 }
 
 export interface MediaRef {
@@ -197,7 +199,11 @@ export interface Marker {
   color: MarkerColour;
 }
 
+export type Nests = Record<string, Sequence>;
+
 export interface Sequence {
+  /** Set on nested sequences. */
+  name?: string;
   width: number;
   height: number;
   fps: number;
@@ -209,6 +215,8 @@ export interface Sequence {
   outPoint: number | null;
   /** In order of time. */
   markers: Marker[];
+  /** The nested sequences of the project, by id. Only the main sequence holds them. */
+  nests?: Nests;
 }
 
 export interface Project {
@@ -245,7 +253,7 @@ const CLIP_LOOK = {
 type ClipCore = Pick<Clip, 'track' | 'media' | 'start' | 'len'> & Partial<Clip>;
 
 export function makeClip(core: ClipCore): Clip {
-  return { id: uid(), offset: 0, link: null, ...CLIP_LOOK, keepPitch: true, transIn: null, transOut: null, keys: {}, title: null, adjust: false, ...core };
+  return { id: uid(), offset: 0, link: null, ...CLIP_LOOK, keepPitch: true, transIn: null, transOut: null, keys: {}, title: null, adjust: false, nest: '', ...core };
 }
 
 export const cloneClip = (c: Clip, patch: Partial<Clip> = {}): Clip => ({ ...structuredClone(c), ...patch });
@@ -305,10 +313,24 @@ export function resetLook(c: Clip): void {
 
 /** Fills in whatever a project saved by an older version lacks. */
 export function normalizeProject(p: Project): Project {
-  p.seq.clips = p.seq.clips.map((c) => makeClip(c));
-  p.seq.markers ??= [];
-  // A frame hold belongs to pictures only.
-  for (const c of p.seq.clips) if (trackById(p.seq, c.track)?.kind === 'audio') c.freeze = false;
+  const nests = p.seq.nests ?? {};
+  // Nested sequences that no clip shows any more are dropped.
+  const used = new Set<string>();
+  const mark = (s: Sequence) => {
+    for (const c of s.clips) {
+      if (!c.nest || used.has(c.nest) || !nests[c.nest]) continue;
+      used.add(c.nest);
+      mark(nests[c.nest]);
+    }
+  };
+  mark(p.seq);
+  for (const id of Object.keys(nests)) if (!used.has(id)) delete nests[id];
+  for (const s of [p.seq, ...Object.values(nests)]) {
+    s.clips = s.clips.map((c) => makeClip(c));
+    s.markers ??= [];
+    // A frame hold belongs to pictures only.
+    for (const c of s.clips) if (trackById(s, c.track)?.kind === 'audio') c.freeze = false;
+  }
   return p;
 }
 
@@ -554,6 +576,103 @@ export function visibleClips(s: Sequence, frame: number): Clip[] {
   for (const track of s.tracks) {
     if (track.kind !== 'video' || track.muted) continue;
     for (const layer of videoAt(s, track.id, frame)?.layers ?? []) out.push(layer.clip);
+  }
+  return out;
+}
+
+/** How deep nested sequences may sit inside each other. */
+export const NEST_DEPTH = 6;
+
+/** One clip that puts a picture of its own on screen, found through any nests above it. */
+export interface Leaf {
+  /** The ids of the nest clips that lead to it and its own id, joined with slashes. */
+  key: string;
+  clip: Clip;
+  /** Frame of the sequence the clip is in. */
+  frame: number;
+}
+
+export function visibleLeaves(s: Sequence, frame: number, nests: Nests, prefix = '', depth = 0): Leaf[] {
+  const out: Leaf[] = [];
+  for (const clip of visibleClips(s, frame)) {
+    const inner = clip.nest ? nests[clip.nest] : undefined;
+    if (!inner) out.push({ key: prefix + clip.id, clip, frame });
+    else if (depth < NEST_DEPTH) out.push(...visibleLeaves(inner, Math.round(sourceAt(clip, frame)), nests, `${prefix}${clip.id}/`, depth + 1));
+  }
+  return out;
+}
+
+/** Whether showing nested sequence `id` would also show `target`. */
+export function nestUses(nests: Nests, id: string, target: string, depth = 0): boolean {
+  if (id === target) return true;
+  if (depth > NEST_DEPTH) return false;
+  return (nests[id]?.clips ?? []).some((c) => !!c.nest && nestUses(nests, c.nest, target, depth + 1));
+}
+
+/**
+ * Moves the listed clips into a sequence of their own and puts a clip that shows it where they were: one on
+ * the lowest video track they used and, when they had sound, one on the lowest audio track. Returns the new ids.
+ */
+export function nestClips(s: Sequence, root: Sequence, ids: Set<string>, name: string): string[] {
+  const picked = s.clips.filter((c) => ids.has(c.id));
+  if (!picked.length) return [];
+  const start = Math.min(...picked.map((c) => c.start));
+  const end = Math.max(...picked.map(clipEnd));
+  const id = uid();
+  (root.nests ??= {})[id] = {
+    name, width: s.width, height: s.height, fps: s.fps, autoSize: false,
+    tracks: s.tracks.map((t) => ({ ...t })),
+    clips: picked.map((c) => cloneClip(c, { start: c.start - start })),
+    inPoint: null, outPoint: null, markers: [],
+  };
+  removeClips(s, ids);
+  const made: Clip[] = [];
+  for (const kind of ['video', 'audio'] as TrackKind[]) {
+    const track = tracksOf(s, kind).find((t) => picked.some((c) => c.track === t.id));
+    if (!track) continue;
+    const clip = makeClip({ track: track.id, media: '', nest: id, start, len: end - start });
+    carve(s, track.id, start, end, new Set());
+    s.clips.push(clip);
+    made.push(clip);
+  }
+  if (made.length === 2) made[0].link = made[1].link = uid();
+  return made.map((c) => c.id);
+}
+
+/** An audio clip to play, with the sequence it is timed in. */
+export interface Sounding {
+  seq: Sequence;
+  clip: Clip;
+  /** Extra gain by timeline frame: the volume of the nest clips above it. */
+  scale: ((frame: number) => number) | null;
+}
+
+/** Every audio clip that sounds, with the sound of nested sequences laid out on this timeline. */
+export function soundingClips(s: Sequence, nests: Nests, depth = 0): Sounding[] {
+  const out: Sounding[] = [];
+  for (const clip of s.clips) {
+    const track = trackById(s, clip.track);
+    if (!track || track.kind !== 'audio' || track.muted) continue;
+    const inner = clip.nest ? nests[clip.nest] : undefined;
+    if (!clip.nest) out.push({ seq: s, clip, scale: null });
+    if (!inner || depth >= NEST_DEPTH) continue;
+    // The nested clips as they fall on this timeline, cut to the part the nest clip shows.
+    const shift = clip.start - clip.offset;
+    const laid: Sequence = {
+      ...inner,
+      tracks: inner.tracks.map((t) => ({ ...t, id: `${clip.id}/${t.id}` })),
+      clips: inner.clips.map((c) => cloneClip(c, { track: `${clip.id}/${c.track}`, start: c.start + shift, duckTrack: c.duckTrack && `${clip.id}/${c.duckTrack}` })),
+    };
+    const none = new Set<string>();
+    for (const t of laid.tracks) {
+      carve(laid, t.id, -1e9, clip.start, none);
+      carve(laid, t.id, clipEnd(clip), 1e9, none);
+    }
+    const level = envelope(s, clip);
+    for (const item of soundingClips(laid, nests, depth + 1)) {
+      const below = item.scale;
+      out.push({ ...item, scale: below ? (f) => below(f) * level(f) : level });
+    }
   }
   return out;
 }

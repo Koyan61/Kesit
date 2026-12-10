@@ -2,7 +2,7 @@ import { VideoSample } from 'mediabunny';
 import { playClip } from './audio';
 import { luts } from './luts';
 import { FrameSource, media } from './media';
-import { Clip, Sequence, audioRange, mediaFrames, seqEnd, sourceAt, stepOf, trackById, visibleClips } from './model';
+import { Clip, Sequence, audioRange, mediaFrames, seqEnd, sourceAt, stepOf, trackById, soundingClips, visibleLeaves } from './model';
 import { Renderer, composite } from './render';
 import { scopes } from './scopes';
 import { settings } from './settings';
@@ -339,7 +339,7 @@ class Player {
 
   private tick(): void {
     this.rafId = 0;
-    const seq = store.seq;
+    const seq = store.view;
     if (this.playing) {
       const end = seqEnd(seq) / seq.fps;
       const t = this.now();
@@ -362,23 +362,27 @@ class Player {
   private syncReaders(seq: Sequence): void {
     const frame = this.frame;
     const forward = this.playing && this.rate > 0;
-    const shown = new Set(visibleClips(seq, frame));
-    const needed = new Set<string>();
-    for (const clip of seq.clips) {
-      const active = shown.has(clip);
-      if (!active) {
+    // Every clip with a picture of its own, also inside nested sequences, with the frame of its own sequence.
+    const wanted = visibleLeaves(seq, frame, store.nests).map((leaf) => ({ ...leaf, active: true }));
+    const shown = new Set(wanted.map((w) => w.key));
+    if (forward) {
+      for (const clip of seq.clips) {
         const track = trackById(seq, clip.track);
-        const soon = forward && clip.start > frame && clip.start - frame <= seq.fps;
-        if (!soon || track?.kind !== 'video' || track.muted) continue;
+        const soon = clip.start > frame && clip.start - frame <= seq.fps;
+        if (soon && !shown.has(clip.id) && track?.kind === 'video' && !track.muted) wanted.push({ key: clip.id, clip, frame, active: false });
       }
+    }
+    const fraction = this.time * seq.fps - frame;
+    const needed = new Set<string>();
+    for (const { key: id, clip, frame: at, active } of wanted) {
       const item = media.get(clip.media);
       const sink = item?.vSink;
       if (!item || !sink) continue;
-      needed.add(clip.id);
-      let reader = this.readers.get(clip.id);
+      needed.add(id);
+      let reader = this.readers.get(id);
       if (!reader) {
         reader = new VideoReader(sink, () => this.invalidate());
-        this.readers.set(clip.id, reader);
+        this.readers.set(id, reader);
       }
       const step = stepOf(clip);
       const key = `${clip.media}:${clip.start}:${clip.offset}:${step}`;
@@ -391,15 +395,15 @@ class Player {
       // Source seconds per second of playback: the clip's own speed times the shuttle speed.
       const motion = this.playing ? step * this.rate : 0;
       if (motion > 0 && motion <= MAX_STREAM_STEP && (forward || active)) {
-        const time = sourceTime(active ? this.time * seq.fps : clip.start);
+        const time = sourceTime(active ? at + fraction : clip.start);
         if (!reader.streaming) reader.startStream(time);
         if (active) reader.advance(time);
       } else if (motion < 0 && active) {
         if (reader.streaming) reader.stopStream();
-        reader.backward(sourceTime(this.time * seq.fps), (BACK_FRAMES / seq.fps) * -motion, -motion);
+        reader.backward(sourceTime(at + fraction), (BACK_FRAMES / seq.fps) * -motion, -motion);
       } else if (active) {
         if (reader.streaming) reader.stopStream();
-        reader.seek(sourceTime(frame));
+        reader.seek(sourceTime(at));
       }
     }
     for (const [id, reader] of this.readers) {
@@ -424,9 +428,9 @@ class Player {
       canvas.width = w;
       canvas.height = h;
     }
-    composite(this.renderer, w, h, seq, this.frame, (clip) => {
+    composite(this.renderer, w, h, seq, this.frame, (clip, key) => {
       const item = media.get(clip.media);
-      return item?.image ?? this.readers.get(clip.id)?.cur ?? null;
+      return item?.image ?? this.readers.get(key)?.cur ?? null;
     });
     scopes.read(canvas);
   }
@@ -456,18 +460,15 @@ class Player {
 
   private startAudio(audio: AudioContext): void {
     const token = ++this.audioToken;
-    const seq = store.seq;
-    for (const clip of seq.clips) {
-      const track = trackById(seq, clip.track);
-      if (!track || track.kind !== 'audio' || track.muted) continue;
+    for (const { seq, clip, scale } of soundingClips(store.seq, store.nests)) {
       const [first, last] = audioRange(seq, clip);
       if (this.rate > 0 ? last / seq.fps <= this.time0 : first / seq.fps >= this.time0) continue;
-      void this.playClipAudio(audio, seq, clip, token);
+      void this.playClipAudio(audio, seq, clip, token, scale);
     }
   }
 
   /** Schedules the audio of one clip a little ahead of the playhead until it ends. */
-  private async playClipAudio(audio: AudioContext, seq: Sequence, clip: Clip, token: number): Promise<void> {
+  private async playClipAudio(audio: AudioContext, seq: Sequence, clip: Clip, token: number, scale: ((frame: number) => number) | null): Promise<void> {
     const sink = media.get(clip.media)?.aSink;
     if (!sink) return;
     const alive = () => token === this.audioToken;
@@ -480,7 +481,7 @@ class Player {
     if (!alive()) return;
     try {
       await playClip({
-        ctx: audio, seq, clip, sink, rate, at, alive,
+        ctx: audio, seq, clip, sink, rate, at, alive, scale,
         from: rate > 0 ? this.time0 : 0, to: rate > 0 ? Infinity : this.time0,
         pace: async (when) => {
           while (alive() && when - audio.currentTime > AUDIO_LOOKAHEAD) await sleep(100);

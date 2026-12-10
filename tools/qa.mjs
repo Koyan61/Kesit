@@ -97,8 +97,8 @@ await ev(`
       for (let i = 0; i < 150; i++) {
         K.player.tick();
         await sleep(40);
-        const vis = K.model.visibleClips(seq, frame).filter((c) => K.media.get(c.media)?.vSink);
-        const ok = vis.every((c) => { const r = K.player.readers.get(c.id); return r && r.cur && !r.seekBusy && r.seekWant === null; });
+        const vis = K.model.visibleLeaves(seq, frame, K.store.nests).filter((l) => K.media.get(l.clip.media)?.vSink);
+        const ok = vis.every((l) => { const r = K.player.readers.get(l.key); return r && r.cur && !r.seekBusy && r.seekWant === null; });
         if (ok && i > 1) break;
       }
       K.player.tick();
@@ -854,7 +854,7 @@ Object.assign(scenarios, {
 /** Sets a select in the inspector the way choosing an entry does. */
 const choose = (option, value) => q(`const sel = [...document.querySelectorAll('.inspector select')].find((s) => [...s.options].some((o) => o.value === ${JSON.stringify(option)}));
   sel.closest('details').open = true; sel.value = ${JSON.stringify(value)}; sel.dispatchEvent(new Event('change')); await sleep(60);`);
-const fieldAt = (k) => q(`const el = document.querySelector('.inspector [data-k="${k}"]'); el.closest('details').open = true; el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2];`);
+const fieldAt = (k) => q(`const el = document.querySelector('.inspector [data-k="${k}"]'); const box = el.closest('details'); if (box) box.open = true; el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2];`);
 async function typeIn(k, text) {
   await click(...(await fieldAt(k)), '', 3);
   await app.type(text);
@@ -1133,6 +1133,46 @@ Object.assign(scenarios, {
     check('each of the six changes is one undo step', same(back, [0, 1000, false, -24, '', 12]), `${back} from ${steps} steps`);
     await press(60, 'a2');
     check('a video-less sound clip shows the same sections', await q("return ['eqLow', 'comp', 'duckAmount'].every((k) => !!document.querySelector('.inspector [data-k=\"' + k + '\"]'));"));
+  },
+});
+
+Object.assign(scenarios, {
+  /** Nesting with the button, opening by double click, editing inside, coming back. */
+  async nest() {
+    await reset(['num1080.mp4']);
+    await q("Q.put('v1', 'num1080.mp4', 0, 100, { link: 'A' }); Q.put('a1', 'num1080.mp4', 0, 100, { link: 'A' }); Q.put('v1', 'num1080.mp4', 100, 100, { offset: 300 }); K.player.seek(150);");
+    const state = () => q("return [K.store.openNests.length, Object.keys(K.store.nests).length, K.store.seq.clips.map((c) => c.track + ':' + c.start + '+' + c.len + (c.nest ? 'n' : '')).sort().join(' '), K.player.frame];");
+    await key('Ctrl+KeyA');
+    await clickOn('.timeline .btn', 'Nest');
+    const made = await state();
+    check('Nest puts the selected clips into one nested sequence, shown by a linked pair', same(made.slice(0, 3), [0, 1, 'a1:0+200n v1:0+200n']) && await q('return K.store.selection.size;') === 2, made);
+    const through = [await q('return await Q.code(50);'), await q('return await Q.code(150);')];
+    check('the picture through the nest is the same as before', same(through, [50, 350]), through);
+    await q('K.player.seek(150);');
+    for (let i = 0; i < 3; i++) await click(...(await at(160, 'v1')), '', 2);
+    const inside = await state();
+    check('a double click opens the nested sequence once, with the playhead on the same picture', same(inside, [1, 1, 'a1:0+100 v1:0+100 v1:100+100', 150]), inside);
+    const bar = await q("return [...document.querySelectorAll('.timeline-toolbar .btn')].some((b) => b.textContent.trim() === 'Back to the sequence above') && document.querySelector('.nest-name')?.textContent;");
+    check('the toolbar shows where you are and a way back', bar === 'Nested sequence 1', bar);
+    await press(150, 'v1');
+    await key('Delete');
+    await clickOn('.timeline-toolbar .btn', 'Back to the sequence above');
+    const out = await state();
+    const after = [await q('return await Q.code(50);'), await q('return (await Q.pixel(150, 0.5, 0.5)).slice(0, 3);')];
+    check('Back returns to the sequence above, where the change inside shows', same(out.slice(0, 3), [0, 1, 'a1:0+200n v1:0+200n']) && out[3] === 150 && after[0] === 50 && after[1].every((v) => v < 5), `${JSON.stringify(out)} ${JSON.stringify(after)}`);
+    await key('Ctrl+KeyZ');
+    check('Ctrl+Z in the sequence above undoes the change made inside', await q('return await Q.code(150);') === 350);
+    await press(50, 'v1');
+    await typeIn('nest.name', 'Intro');
+    check('the nest can be renamed in the inspector', await q("return Object.values(K.store.nests)[0].name;") === 'Intro' && await q("return document.querySelector('.inspector h4').textContent;") === 'Intro');
+    await press(50, 'v1');
+    await key('Ctrl+KeyC');
+    await click(...(await at(50, 'v1')), '', 2);
+    await key('Ctrl+KeyV');
+    const pasted = await state();
+    check('a nested sequence cannot be pasted into itself', same(pasted.slice(0, 3), [1, 1, 'a1:0+100 v1:0+100 v1:100+100']), pasted);
+    await clickOn('.inspector .btn', 'Back to the sequence above');
+    check('the inspector has a way back too', (await state())[0] === 0);
   },
 });
 

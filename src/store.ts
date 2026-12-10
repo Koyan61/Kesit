@@ -1,4 +1,4 @@
-import { Project, Sequence, newProject, normalizeProject } from './model';
+import { Nests, Project, Sequence, newProject, normalizeProject } from './model';
 
 export type Tool = 'select' | 'razor' | 'ripple' | 'roll' | 'slip';
 export type StoreEvent = 'change' | 'selection' | 'tool' | 'project' | 'dirty';
@@ -18,8 +18,59 @@ class Store {
   private pending: string | null = null;
   private listeners = new Map<StoreEvent, Set<() => void>>();
 
-  get seq(): Sequence {
+  /** Ids of the nested sequences that are open, outermost first. */
+  private opened: string[] = [];
+
+  /** The main sequence. */
+  get root(): Sequence {
     return this.project.seq;
+  }
+
+  get nests(): Nests {
+    return this.root.nests ?? {};
+  }
+
+  /** The sequence being edited: the main one, or the nested one that is open. */
+  get seq(): Sequence {
+    const nests = this.nests;
+    while (this.opened.length && !nests[this.opened[this.opened.length - 1]]) this.opened.pop();
+    return this.opened.length ? nests[this.opened[this.opened.length - 1]] : this.root;
+  }
+
+  /** The open sequence together with the nested ones it may show, for drawing and exporting. */
+  get view(): Sequence {
+    const seq = this.seq;
+    return seq === this.root ? seq : { ...seq, nests: this.root.nests };
+  }
+
+  get openNests(): readonly string[] {
+    void this.seq;
+    return this.opened;
+  }
+
+  /** Opens a nested sequence for editing. */
+  enter(id: string): boolean {
+    if (!this.nests[id] || this.opened.includes(id)) return false;
+    this.commit();
+    this.opened.push(id);
+    this.switched();
+    return true;
+  }
+
+  /** Goes back to the sequence the open one is nested in. */
+  leave(): boolean {
+    if (!this.openNests.length) return false;
+    this.commit();
+    this.opened.pop();
+    this.switched();
+    return true;
+  }
+
+  private switched(): void {
+    this.selection.clear();
+    this.emit('project');
+    this.emit('change');
+    this.emit('selection');
   }
 
   on(event: StoreEvent, fn: () => void): void {
@@ -32,16 +83,16 @@ class Store {
   }
 
   /** Runs one undoable edit. */
-  edit(fn: (s: Sequence) => void): void {
+  edit(fn: (s: Sequence, root: Sequence) => void): void {
     this.commit();
-    const before = JSON.stringify(this.seq);
-    fn(this.seq);
+    const before = JSON.stringify(this.root);
+    fn(this.seq, this.root);
     this.finish(before);
   }
 
   /** Starts a drag: every preview() call re-applies the edit to the state saved here. */
   begin(): void {
-    this.pending = JSON.stringify(this.seq);
+    this.pending = JSON.stringify(this.root);
   }
 
   get previewing(): boolean {
@@ -70,7 +121,7 @@ class Store {
   }
 
   private finish(before: string): void {
-    if (JSON.stringify(this.seq) === before) return;
+    if (JSON.stringify(this.root) === before) return;
     this.undoStack.push(before);
     if (this.undoStack.length > HISTORY_LIMIT) this.undoStack.shift();
     this.redoStack = [];
@@ -98,7 +149,7 @@ class Store {
   private step(from: string[], to: string[]): void {
     const state = from.pop();
     if (state === undefined) return;
-    to.push(JSON.stringify(this.seq));
+    to.push(JSON.stringify(this.root));
     this.project.seq = JSON.parse(state);
     this.touch();
     this.pruneSelection();
@@ -120,6 +171,7 @@ class Store {
 
   load(project: Project, path: string | null): void {
     this.project = normalizeProject(project);
+    this.opened = [];
     this.path = path;
     this.dirty = false;
     this.undoStack = [];

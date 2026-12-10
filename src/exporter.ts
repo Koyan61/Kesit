@@ -6,7 +6,7 @@ import { hasEq, playClip } from './audio';
 import { measuredMedia } from './dynamics';
 import { luts } from './luts';
 import { FrameSource, media } from './media';
-import { Sequence, mediaFrames, seqEnd, sourceAt, stepOf, subtitles, trackById, visibleClips } from './model';
+import { Sequence, mediaFrames, seqEnd, soundingClips, sourceAt, stepOf, subtitles, visibleLeaves } from './model';
 import { downloadBlob, ffmpegVersion, isTauri, openExportFile, writeText } from './platform';
 import { formatSrt } from './srt';
 import { Drawable, Renderer, composite } from './render';
@@ -118,15 +118,14 @@ class FrameCursor {
 
 async function renderAudio(seq: Sequence, from: number, to: number): Promise<AudioBuffer> {
   // An equaliser needs a moment of sound before the chunk to settle, or each chunk would start with a click.
-  const lead = seq.clips.some(hasEq) ? Math.min(from, EQ_LEAD) : 0;
+  const sounding = soundingClips(seq, seq.nests ?? {});
+  const lead = sounding.some((s) => hasEq(s.clip)) ? Math.min(from, EQ_LEAD) : 0;
   const skip = Math.round(lead * AUDIO_RATE);
   const length = Math.max(1, Math.round((to - from) * AUDIO_RATE));
   const ctx = new OfflineAudioContext(2, length + skip, AUDIO_RATE);
-  for (const clip of seq.clips) {
-    const track = trackById(seq, clip.track);
+  for (const { seq: timed, clip, scale } of sounding) {
     const sink = media.get(clip.media)?.aSink;
-    if (!track || track.kind !== 'audio' || track.muted || !sink) continue;
-    await playClip({ ctx, seq, clip, sink, from: from - lead, to, at: (time) => time - from + lead, alive: () => true });
+    if (sink) await playClip({ ctx, seq: timed, clip, sink, scale, from: from - lead, to, at: (time) => time - from + lead, alive: () => true });
   }
   const mixed = await ctx.startRendering();
   if (!skip) return mixed;
@@ -159,8 +158,11 @@ export async function exportVideo(
   const target = file ? new StreamTarget(file.stream, { chunked: true, chunkSize: 4 * 1024 * 1024 }) : new BufferTarget();
   const output = new Output({ format: new Mp4OutputFormat({ fastStart: file ? false : 'in-memory' }), target });
 
-  await Promise.all(seq.clips.map((c) => luts.load(c.lut)));
-  await measuredMedia(seq);
+  const nests = seq.nests ?? {};
+  for (const s of [seq, ...Object.values(nests)]) {
+    await Promise.all(s.clips.map((c) => luts.load(c.lut)));
+    await measuredMedia(s);
+  }
   const canvas = new OffscreenCanvas(opts.width, opts.height);
   const renderer = new Renderer(canvas, true);
   const videoSource = new CanvasSource(canvas, {
@@ -172,7 +174,7 @@ export async function exportVideo(
   });
   output.addVideoTrack(videoSource, { frameRate: fps });
 
-  const hasAudio = seq.clips.some((c) => trackById(seq, c.track)?.kind === 'audio');
+  const hasAudio = soundingClips(seq, nests).length > 0;
   let audioSource: AudioBufferSource | null = null;
   if (hasAudio) {
     const aac = await canEncodeAudio('aac', { numberOfChannels: 2, sampleRate: AUDIO_RATE, bitrate: AUDIO_BITRATE });
@@ -199,27 +201,27 @@ export async function exportVideo(
         return 'cancelled';
       }
       const drawables = new Map<string, Drawable>();
-      const shown = visibleClips(seq, frame);
+      const shown = visibleLeaves(seq, frame, nests);
       for (const [id, cursor] of cursors) {
-        if (!shown.some((c) => c.id === id)) {
+        if (!shown.some((leaf) => leaf.key === id)) {
           await cursor.close();
           cursors.delete(id);
         }
       }
-      for (const clip of shown) {
+      for (const { key, clip, frame: at } of shown) {
         const item = media.get(clip.media);
         if (item?.image) {
-          drawables.set(clip.id, item.image);
+          drawables.set(key, item.image);
         } else if (item?.vSink) {
           const last = mediaFrames(item.ref, fps) - 1;
-          const time = Math.min(Math.max(0, sourceAt(clip, frame)), last) / fps;
-          let cursor = cursors.get(clip.id);
-          if (!cursor) cursors.set(clip.id, (cursor = new FrameCursor(item.vSink, time, stepOf(clip) > 0)));
+          const time = Math.min(Math.max(0, sourceAt(clip, at)), last) / fps;
+          let cursor = cursors.get(key);
+          if (!cursor) cursors.set(key, (cursor = new FrameCursor(item.vSink, time, stepOf(clip) > 0)));
           const sample = await cursor.at(time);
-          if (sample) drawables.set(clip.id, sample);
+          if (sample) drawables.set(key, sample);
         }
       }
-      composite(renderer, opts.width, opts.height, seq, frame, (clip) => drawables.get(clip.id) ?? null);
+      composite(renderer, opts.width, opts.height, seq, frame, (_clip, key) => drawables.get(key) ?? null);
       await videoSource.add((frame - opts.from) / fps, 1 / fps);
 
       const time = (frame + 1) / fps;

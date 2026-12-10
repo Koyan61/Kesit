@@ -4,7 +4,7 @@ import { Command, register } from './keys';
 import { luts } from './luts';
 import { media } from './media';
 import {
-  Clip, Project, TrackKind, addTrack, carve, clipEnd, cloneClip, copyLook, editPoints, insertGap, keyFrames, neighbour, newProject,
+  Clip, Project, TrackKind, addTrack, carve, clipEnd, cloneClip, copyLook, editPoints, nestClips, nestUses, insertGap, keyFrames, neighbour, newProject,
   normalizeProject, placeAdjustment, placeMedia, placeSubtitle, placeTitle, removeClips, rippleDelete, rippleRange, seqEnd, setReverse, splitAt, trackById,
   subtitles, uid,
   withLinked,
@@ -199,7 +199,9 @@ function paste(insert = false): void {
   let end = frame;
   store.edit((s) => {
     const fresh = clipboard
-      .filter((c) => trackById(s, c.track) && (!c.media || media.get(c.media)))
+      .filter((c) => trackById(s, c.track) && (c.media ? media.get(c.media) : !c.nest || store.nests[c.nest]))
+      // A nested sequence cannot be put inside itself.
+      .filter((c) => !c.nest || !store.openNests.some((open) => nestUses(store.nests, c.nest, open)))
       .map((c) => {
         if (c.link && !relink.has(c.link)) relink.set(c.link, uid());
         return cloneClip(c, { id: uid(), start: c.start - first + frame, link: c.link ? relink.get(c.link)! : null });
@@ -313,6 +315,36 @@ function addSubtitle(): void {
   });
   store.select([id]);
   inspector.focus('title', 'title.text');
+}
+
+/** Playhead positions to go back to, one per open nested sequence. */
+const returnTo: number[] = [];
+
+/** Puts the selected clips into a sequence of their own, shown by one clip in their place. */
+function nestSelection(): void {
+  const ids = withLinked(store.seq, store.selection);
+  if (!ids.size) return;
+  let made: string[] = [];
+  store.edit((s, root) => {
+    made = nestClips(s, root, ids, t('nest.name', { n: Object.keys(root.nests ?? {}).length + 1 }));
+  });
+  store.select(made);
+}
+
+/** Opens the nested sequence of the selected clip, with the playhead on the same picture. */
+function openNest(): void {
+  const clip = store.seq.clips.find((c) => store.selection.has(c.id) && c.nest);
+  if (!clip) return;
+  const at = player.frame;
+  if (!store.enter(clip.nest)) return;
+  returnTo.length = store.openNests.length - 1;
+  returnTo.push(at);
+  player.seek(Math.max(0, Math.round(at - clip.start + clip.offset)));
+}
+
+function closeNest(): void {
+  if (!store.leave()) return;
+  player.seek(returnTo.pop() ?? 0);
 }
 
 function addAdjustment(): void {
@@ -491,6 +523,9 @@ export function registerCommands(): void {
     c('clip.addTitle', 'clip', 'title', 'Ctrl+KeyT', addTitle),
     c('clip.addAdjustment', 'clip', 'adjust', '', addAdjustment),
     c('subs.add', 'clip', 'subtitles', 'Ctrl+Alt+KeyC', addSubtitle),
+    c('clip.nest', 'clip', 'nest', '', nestSelection),
+    c('clip.openNest', 'clip', 'open', '', openNest),
+    c('seq.back', 'clip', 'back', '', closeNest),
     c('subs.import', 'file', 'subtitles', '', importSubtitles),
     c('subs.export', 'file', 'subtitles', '', exportSubtitles),
     c('clip.videoTransition', 'clip', 'transition', 'Ctrl+KeyD', () => addTransition('video')),

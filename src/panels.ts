@@ -289,12 +289,13 @@ class Inspector {
     const clips = this.selected();
     if (!clips.length) {
       return [
-        h('h4', null, t('inspector.sequence')),
+        h('h4', null, seq.name ?? t('inspector.sequence')),
         h('dl', null,
           h('dt', null, t('inspector.size')), h('dd', null, `${seq.width}×${seq.height}`),
           h('dt', null, t('inspector.rate')), h('dd', null, `${seq.fps} fps`),
           h('dt', null, t('inspector.duration')), h('dd', null, formatTimecode(seqEnd(seq), seq.fps))),
         button({ icon: 'project', label: t('cmd.app.projectSettings'), onClick: () => run('app.projectSettings') }),
+        ...(store.openNests.length ? [cmdButton('seq.back', 'back')] : []),
         h('p', { class: 'hint' }, t('inspector.hint')),
       ];
     }
@@ -461,12 +462,20 @@ class Inspector {
       ];
     };
 
-    const name = first.title ? first.title.text.split('\n')[0] : first.adjust ? t('adjust.name') : media.get(first.media)?.ref.name ?? '';
+    const name = first.title ? first.title.text.split('\n')[0] : first.adjust ? t('adjust.name')
+      : first.nest ? store.nests[first.nest]?.name ?? '' : media.get(first.media)?.ref.name ?? '';
+    const nestId = clips.every((c) => c.nest === first.nest) ? first.nest : '';
     const out: (Node | null | false | undefined)[] = [
       h('h4', null, clips.length > 2 ? t('inspector.clips', { count: clips.length }) : name),
       h('dl', null,
         h('dt', null, t('inspector.start')), h('dd', null, formatTimecode(first.start, seq.fps)),
         h('dt', null, t('inspector.duration')), h('dd', null, formatTimecode(first.len, seq.fps))),
+      !!nestId && field(t('nest.nameField'), keyed(textInput(name, {
+        onChange: (v) => store.edit((_s, root) => {
+          if (root.nests?.[nestId]) root.nests[nestId].name = v;
+        }),
+      }), 'nest.name')),
+      !!nestId && cmdButton('clip.openNest', 'open'),
     ];
 
     if (titles.length) {
@@ -532,17 +541,17 @@ class Inspector {
           anim('gain', t('inspector.volume'), audio, { min: -60, max: 12, step: 0.5 }),
           num('fadeIn', t('inspector.fadeIn'), a0.fadeIn, audio, { min: 0 }, (c, v) => (c.fadeIn = Math.min(Math.round(v), c.len - c.fadeOut))),
           num('fadeOut', t('inspector.fadeOut'), a0.fadeOut, audio, { min: 0 }, (c, v) => (c.fadeOut = Math.min(Math.round(v), c.len - c.fadeIn)))),
-        section('eq', 'eq', t('inspector.eq'),
+        audio.every((c) => !c.nest) && section('eq', 'eq', t('inspector.eq'),
           slide('eqLow', t('eq.low'), a0.eqLow, audio, { min: -24, max: 24, step: 0.5 }, (c, v) => (c.eqLow = v)),
           slide('eqMid', t('eq.mid'), a0.eqMid, audio, { min: -24, max: 24, step: 0.5 }, (c, v) => (c.eqMid = v)),
           slide('eqMidFreq', t('eq.midFreq'), a0.eqMidFreq, audio, { min: 200, max: 5000, step: 10 }, (c, v) => (c.eqMidFreq = v)),
           slide('eqHigh', t('eq.high'), a0.eqHigh, audio, { min: -24, max: 24, step: 0.5 }, (c, v) => (c.eqHigh = v))),
-        section('comp', 'comp', t('inspector.comp'),
+        audio.every((c) => !c.nest) && section('comp', 'comp', t('inspector.comp'),
           tick('comp', t('comp.on'), a0.comp, audio, (c, v) => (c.comp = v)),
           slide('compThreshold', t('comp.threshold'), a0.compThreshold, audio, { min: -60, max: 0 }, (c, v) => (c.compThreshold = v)),
           slide('compRatio', t('comp.ratio'), a0.compRatio, audio, { min: 1, max: 20, step: 0.5 }, (c, v) => (c.compRatio = v)),
           slide('compMakeup', t('comp.makeup'), a0.compMakeup, audio, { min: 0, max: 24, step: 0.5 }, (c, v) => (c.compMakeup = v))),
-        section('duck', 'duck', t('inspector.duck'),
+        audio.every((c) => !c.nest) && section('duck', 'duck', t('inspector.duck'),
           field(t('duck.track'), select(seq.tracks.some((x) => x.id === a0.duckTrack) ? a0.duckTrack : '', [
             ['', t('duck.none')],
             ...tracksOf(seq, 'audio').map((x, i) => [x.id, `A${i + 1}`] as [string, string]).filter(([id]) => audio.every((c) => c.track !== id)),

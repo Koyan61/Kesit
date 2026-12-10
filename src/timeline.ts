@@ -74,6 +74,7 @@ class Timeline {
     store.on('selection', () => this.invalidate());
     store.on('tool', () => this.renderToolbar());
     store.on('project', () => {
+      this.renderToolbar();
       this.scrollX = 0;
       this.zoomFit();
     });
@@ -99,7 +100,7 @@ class Timeline {
 
   readColors(): void {
     const style = getComputedStyle(document.documentElement);
-    for (const name of ['bg', 'panel', 'panel-2', 'border', 'text', 'muted', 'accent', 'clip-video', 'clip-audio', 'clip-image', 'clip-title', 'clip-adjust', 'danger']) {
+    for (const name of ['bg', 'panel', 'panel-2', 'border', 'text', 'muted', 'accent', 'clip-video', 'clip-audio', 'clip-image', 'clip-title', 'clip-adjust', 'clip-nest', 'danger']) {
       this.colors[name] = style.getPropertyValue(`--${name}`).trim();
     }
     this.invalidate();
@@ -113,11 +114,13 @@ class Timeline {
     const cmd = (id: string, iconName: IconName, cls = '') => button({
       icon: iconName, label: t(`cmd.${id}`), title: `${t(`cmd.${id}`)} (${hint(id)})`, class: cls, onClick: () => run(id),
     });
+    const inside = store.openNests.length > 0;
     this.toolbar.replaceChildren(
       this.timecode,
+      ...(inside ? [h('div', { class: 'group' }, cmd('seq.back', 'back'), h('span', { class: 'nest-name' }, store.seq.name ?? ''))] : []),
       h('div', { class: 'group' }, tool('select', 'select'), tool('razor', 'razor'), tool('ripple', 'ripple'), tool('roll', 'roll'), tool('slip', 'slip')),
       h('div', { class: 'group' }, cmd('view.snap', 'snap', settings.snapping ? 'active' : ''), cmd('edit.split', 'split'), cmd('marker.add', 'marker')),
-      h('div', { class: 'group' }, cmd('clip.addTitle', 'title'), cmd('subs.add', 'subtitles'), cmd('clip.addAdjustment', 'adjust'), cmd('clip.videoTransition', 'transition')),
+      h('div', { class: 'group' }, cmd('clip.addTitle', 'title'), cmd('subs.add', 'subtitles'), cmd('clip.addAdjustment', 'adjust'), cmd('clip.nest', 'nest'), cmd('clip.videoTransition', 'transition')),
       h('div', { class: 'spacer' }),
       h('div', { class: 'group' },
         button({ icon: 'plus', label: t('timeline.addVideo'), onClick: () => run('track.addVideo') }),
@@ -294,10 +297,17 @@ class Timeline {
     }
   }
 
-  /** A double click on a marker in the ruler opens it. */
+  /** A double click opens a marker in the ruler, or the nested sequence of a clip. */
   private onDoubleClick(e: MouseEvent): void {
     const { x, y } = this.pos(e);
-    if (y >= RULER_H) return;
+    if (y >= RULER_H) {
+      const nest = this.hit(x, y)?.clip;
+      if (nest?.nest) {
+        store.select([nest.id]);
+        run('clip.openNest');
+      }
+      return;
+    }
     const marker = store.seq.markers.find((m) => Math.abs((m.frame + 0.5) * this.pxPerFrame - this.scrollX - x) <= MARKER_W);
     if (marker) openMarkerDialog(marker.id);
   }
@@ -718,9 +728,9 @@ class Timeline {
     const seq = store.seq;
     const ppf = this.pxPerFrame;
     const item = media.get(clip.media);
-    const kind = clip.title ? 'title' : clip.adjust ? 'adjust' : track.kind === 'audio' ? 'audio' : item?.ref.kind === 'image' ? 'image' : 'video';
+    const kind = clip.title ? 'title' : clip.adjust ? 'adjust' : clip.nest && track.kind === 'video' ? 'nest' : track.kind === 'audio' ? 'audio' : item?.ref.kind === 'image' ? 'image' : 'video';
     const selected = store.selection.has(clip.id);
-    const broken = !!clip.media && (!item || item.status === 'error' || item.status === 'offline');
+    const broken = clip.nest ? !store.nests[clip.nest] : !!clip.media && (!item || item.status === 'error' || item.status === 'offline');
     const x0 = Math.max(x, -4);
     const x1 = Math.min(x + w, this.width + 4);
     const step = stepOf(clip);
@@ -764,7 +774,8 @@ class Timeline {
     }
     ctx.globalAlpha = 1;
     if (w > 40) {
-      let label = clip.title ? clip.title.text.split('\n')[0] : clip.adjust ? t('adjust.name') : item?.ref.name ?? t('media.missing');
+      let label = clip.title ? clip.title.text.split('\n')[0] : clip.adjust ? t('adjust.name')
+        : clip.nest ? store.nests[clip.nest]?.name ?? t('media.missing') : item?.ref.name ?? t('media.missing');
       if (clip.freeze) label += ` · ${t('inspector.freeze')}`;
       else if (clip.speed !== 100 || clip.reverse) label += ` · ${clip.reverse ? '-' : ''}${clip.speed}%`;
       ctx.fillStyle = 'rgba(0,0,0,0.45)';

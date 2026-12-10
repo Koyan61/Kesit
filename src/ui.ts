@@ -1,7 +1,7 @@
 import {
-  Activity, Aperture, ArrowLeftRight, AudioLines, Bookmark, Captions, BetweenVerticalStart, Blend, Check, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsLeftRightEllipsis,
+  Activity, Aperture, ArrowLeft, ArrowLeftRight, AudioLines, Bookmark, Captions, BetweenVerticalStart, Blend, Check, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsLeftRightEllipsis,
   Clapperboard, ClipboardPaste, ClipboardPlus, Copy, Crop, Crosshair, Diamond, Download, Eye, EyeOff, FilePlus2, FileUp, Film, Focus, FoldHorizontal, FolderOpen,
-  FolderSearch, Gauge, Image, Images, Import, Info, Keyboard, Languages, Layers, Link2, Magnet, Maximize2, Menu, MousePointer2,
+  FolderSearch, Gauge, Group, Image, Images, Import, Info, Keyboard, Languages, Layers, Link2, Magnet, Maximize2, Menu, MousePointer2,
   Move, Music, Paintbrush, Palette, Pause, Pipette, Play, Plus, Redo2, Rewind, RotateCcw, Save, SaveAll, Scissors, Settings, SkipBack,
   SkipForward, SlidersHorizontal, SlidersVertical, Snowflake, Spline, SquareDashed, SquareSplitHorizontal, StepBack, StepForward, Trash2, TrendingDown, TriangleAlert, Type,
   Undo2, UnfoldHorizontal, Unlink2, Volume2, VolumeX, X, ZoomIn, ZoomOut, createElement,
@@ -21,7 +21,7 @@ const ICONS = {
   keyPrev: ChevronLeft, keyNext: ChevronRight, freeze: Snowflake, reverse: Rewind, speed: Gauge, crop: Crop,
   transform: Move, lut: FileUp, roll: UnfoldHorizontal, insert: BetweenVerticalStart, pasteInsert: ClipboardPlus,
   chroma: Pipette, mask: SquareDashed, adjust: Layers, wheels: Aperture, curves: Spline, pick: Crosshair,
-  vignette: Focus, scopes: Activity, pasteLook: Paintbrush, marker: Bookmark, subtitles: Captions, eq: SlidersVertical, comp: ChevronsDownUp, duck: TrendingDown,
+  vignette: Focus, scopes: Activity, pasteLook: Paintbrush, marker: Bookmark, subtitles: Captions, eq: SlidersVertical, comp: ChevronsDownUp, duck: TrendingDown, nest: Group, back: ArrowLeft,
 };
 
 export type IconName = keyof typeof ICONS;

@@ -135,7 +135,7 @@ async function runExport(opts: Parameters<typeof exportVideo>[1]): Promise<void>
     if (!finished) cancelled = true;
   });
   try {
-    const seq = structuredClone(store.seq);
+    const seq = structuredClone(store.view);
     const result = await exportVideo(seq, opts, (done, stage) => {
       bar.value = done;
       if (stage === 'convert') {
