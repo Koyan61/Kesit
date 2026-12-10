@@ -3,7 +3,7 @@ import { hint, run } from './keys';
 import { luts } from './luts';
 import { MediaItem, media } from './media';
 import {
-  Align, BLEND_MODES, BlendMode, Clip, Ease, KeyProp, Sequence, Transition, TransitionKind, clipById, fitToSource, formatTimecode, keyAt,
+  Align, BLEND_MODES, BlendMode, Clip, Ease, KeyProp, MaskShape, Sequence, Transition, TransitionKind, clipById, fitToSource, formatTimecode, keyAt,
   mediaFrames, removeKey, resetLook, seqEnd, setKey, setReverse, setSpeed, trackById, valueAt,
 } from './model';
 import { baseName } from './platform';
@@ -431,6 +431,15 @@ class Inspector {
           num('cropB', t('crop.bottom'), v0.cropB, video, { min: 0, max: 100 }, (c, v) => (c.cropB = v)),
           slide('blur', t('inspector.blur'), v0.blur, video, { min: 0, max: 200 }, (c, v) => (c.blur = v))),
         this.colour(video, slide, section, each),
+        section('mask', 'mask', t('inspector.mask'),
+          field(t('mask.shape'), select<MaskShape>(v0.mask, [['none', t('mask.none')], ['rect', t('mask.rect')], ['ellipse', t('mask.ellipse')]],
+            (v) => this.commit(each(video, (c) => (c.mask = v))))),
+          v0.mask !== 'none' && num('maskX', t('mask.x'), v0.maskX, video, { min: -100, max: 200 }, (c, v) => (c.maskX = v)),
+          v0.mask !== 'none' && num('maskY', t('mask.y'), v0.maskY, video, { min: -100, max: 200 }, (c, v) => (c.maskY = v)),
+          v0.mask !== 'none' && num('maskW', t('mask.width'), v0.maskW, video, { min: 0, max: 400 }, (c, v) => (c.maskW = v)),
+          v0.mask !== 'none' && num('maskH', t('mask.height'), v0.maskH, video, { min: 0, max: 400 }, (c, v) => (c.maskH = v)),
+          v0.mask !== 'none' && slide('maskFeather', t('mask.feather'), v0.maskFeather, video, { min: 0, max: 500 }, (c, v) => (c.maskFeather = v)),
+          v0.mask !== 'none' && tick('maskInvert', t('mask.invert'), v0.maskInvert, video, (c, v) => (c.maskInvert = v))),
         section('key', 'chroma', t('inspector.key'),
           tick('key', t('key.on'), v0.key, video, (c, v) => (c.key = v)),
           field(t('key.color'), colorInput(v0.keyColor, text(video, (c, v) => (c.keyColor = v)))),

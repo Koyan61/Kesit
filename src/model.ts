@@ -14,6 +14,7 @@ export type TransitionKind = 'dissolve' | 'dip' | 'crossfade';
 export type Align = 'left' | 'center' | 'right';
 export const BLEND_MODES = ['normal', 'darken', 'multiply', 'lighten', 'screen', 'add', 'overlay', 'softLight', 'hardLight', 'difference'] as const;
 export type BlendMode = (typeof BLEND_MODES)[number];
+export type MaskShape = 'none' | 'rect' | 'ellipse';
 
 export interface Key {
   /** Frames from the start of the clip; may lie outside the clip after a trim or split. */
@@ -66,6 +67,15 @@ export interface Clip {
   keyTolerance: number;
   keySoftness: number;
   keySpill: number;
+  /** Shows the picture only inside a shape. Centre and size are in percent of the picture. */
+  mask: MaskShape;
+  maskX: number;
+  maskY: number;
+  maskW: number;
+  maskH: number;
+  /** Width of the soft edge in sequence pixels at 100% scale. */
+  maskFeather: number;
+  maskInvert: boolean;
   /** Volume in dB. */
   gain: number;
   /** Playback rate in percent. */
@@ -145,6 +155,7 @@ const CLIP_LOOK = {
   exposure: 0, contrast: 0, saturation: 100, temperature: 0, lut: '',
   cropL: 0, cropT: 0, cropR: 0, cropB: 0, blur: 0,
   key: false, keyColor: '#00ff00', keyTolerance: 30, keySoftness: 10, keySpill: 50,
+  mask: 'none' as MaskShape, maskX: 50, maskY: 50, maskW: 50, maskH: 50, maskFeather: 0, maskInvert: false,
 };
 
 type ClipCore = Pick<Clip, 'track' | 'media' | 'start' | 'len'> & Partial<Clip>;

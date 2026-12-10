@@ -904,6 +904,17 @@ Object.assign(scenarios, {
     await key('Ctrl+KeyZ');
     await key('Ctrl+KeyZ');
     check('two undos turn the key off again', !(await prop('v2', 0, 'key')));
+
+    // Mask: an ellipse, made narrower by typing, then inverted with a click.
+    await choose('ellipse', 'ellipse');
+    const oval = [await q('return await Q.pixel(20, 0.5, 0.5);'), await q('return await Q.pixel(20, 0.27, 0.27);'), await q('return await Q.pixel(20, 0.3, 0.5);')];
+    await typeIn('maskW', '20');
+    const narrow = await q('return await Q.pixel(20, 0.3, 0.5);');
+    await clickOn('.inspector [data-k="maskInvert"]');
+    const hole = [await q('return await Q.pixel(20, 0.5, 0.5);'), await q('return await Q.pixel(20, 0.3, 0.5);')];
+    const isRed = (p) => p[0] > 240 && p[1] < 40;
+    check('an ellipse mask shows the clip inside it and the track below around it', await prop('v2', 0, 'mask') === 'ellipse' && !isRed(oval[0]) && isRed(oval[1]) && !isRed(oval[2]), oval.join(' / '));
+    check('typing a width narrows the mask; Invert turns it inside out', await prop('v2', 0, 'maskW') === 20 && isRed(narrow) && isRed(hole[0]) && !isRed(hole[1]), `${narrow} / ${hole.join(' / ')}`);
   },
 });
 

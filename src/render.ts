@@ -11,8 +11,10 @@ uniform mat3 uMat;
 uniform mat3 uTexMat;
 uniform vec4 uRect;
 out vec2 vUv;
+out vec2 vPos;
 void main() {
   vec3 uv = vec3(uRect.xy + aPos * uRect.zw, 1.0);
+  vPos = uv.xy;
   vUv = (uTexMat * uv).xy;
   gl_Position = vec4((uMat * uv).xy, 0.0, 1.0);
 }`;
@@ -36,7 +38,12 @@ uniform vec3 uLutScale;
 uniform bool uKey;
 uniform vec3 uKeyColor;
 uniform vec3 uKeyAmount;
+uniform int uMask;
+uniform vec4 uMaskRect;
+uniform vec2 uMaskEdge;
+uniform vec2 uSize;
 in vec2 vUv;
+in vec2 vPos;
 out vec4 color;
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 vec2 chroma(vec3 c) {
@@ -70,6 +77,15 @@ void main() {
   if (uLutSize > 0.0) {
     vec3 p = clamp((c - uLutMin) * uLutScale, 0.0, 1.0);
     c = texture(uLut, (p * (uLutSize - 1.0) + 0.5) / uLutSize).rgb;
+  }
+  if (uMask > 0) {
+    // Distance to the edge of the shape in picture pixels, negative inside.
+    vec2 p = (vPos - uMaskRect.xy) * uSize;
+    vec2 half_ = max(uMaskRect.zw * uSize, 0.0001);
+    vec2 q = abs(p) - half_;
+    float d = uMask == 1 ? length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) : (length(p / half_) - 1.0) * min(half_.x, half_.y);
+    float m = clamp(0.5 - d / uMaskEdge.x, 0.0, 1.0);
+    a *= uMaskEdge.y > 0.5 ? 1.0 - m : m;
   }
   color = vec4(c * uBlack * a, a) * uOpacity;
 }`;
@@ -491,6 +507,13 @@ export class Renderer {
       gl.uniform3f(p.u.uLutScale, 1 / (max[0] - min[0]), 1 / (max[1] - min[1]), 1 / (max[2] - min[2]));
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_3D, lut.tex);
+    }
+    gl.uniform1i(p.u.uMask, clip.mask === 'rect' ? 1 : clip.mask === 'ellipse' ? 2 : 0);
+    if (clip.mask !== 'none') {
+      gl.uniform4f(p.u.uMaskRect, clip.maskX / 100, clip.maskY / 100, clip.maskW / 200, clip.maskH / 200);
+      // A hard edge still gets one pixel of smoothing.
+      gl.uniform2f(p.u.uMaskEdge, Math.max(1, clip.maskFeather / base), clip.maskInvert ? 1 : 0);
+      gl.uniform2f(p.u.uSize, pic.w, pic.h);
     }
     gl.uniform1i(p.u.uKey, clip.key ? 1 : 0);
     if (clip.key) {

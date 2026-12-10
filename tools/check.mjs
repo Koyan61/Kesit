@@ -821,6 +821,29 @@ scenarios.chroma = async () => {
   check('chroma: a blurred clip gets a soft keyed edge', soft(55) >= 6 && soft(15) <= 3 && near(at(e[55], 0.5, 0.5), [255, 255, 255], 8), `${soft(15)} px in between when sharp, ${soft(55)} when blurred, centre ${at(e[55], 0.5, 0.5)}`);
 };
 
+scenarios.mask = async () => {
+  const r = await scenario('mask', `
+    const t = __t;
+    t.put(t.clip('v1', 'red.mp4', 0, 60),
+          t.clip('v2', 'blue.mp4', 0, 10, { mask: 'rect' }),
+          t.clip('v2', 'blue.mp4', 10, 10, { mask: 'rect', maskInvert: true }),
+          t.clip('v2', 'blue.mp4', 20, 10, { mask: 'ellipse' }),
+          t.clip('v2', 'blue.mp4', 30, 10, { mask: 'rect', maskFeather: 100 }),
+          t.clip('v2', 'blue.mp4', 40, 10, { mask: 'rect', scale: 50, x: 320 }),
+          t.clip('v2', 'blue.mp4', 50, 10, { mask: 'ellipse', maskX: 25, maskY: 75, maskW: 20, maskH: 40, maskFeather: 40, maskInvert: true }));
+  `, [5, 15, 25, 35, 45, 55]);
+  const e = r.exported;
+  const is = (f, x, y, col) => near(at(e[f], x, y, 2), col, 8);
+  check('mask: a rectangle shows the picture only inside it', is(5, 0.5, 0.5, BLUE) && is(5, 0.27, 0.27, BLUE) && is(5, 0.73, 0.73, BLUE) && is(5, 0.23, 0.5, RED) && is(5, 0.5, 0.23, RED) && is(5, 0.77, 0.77, RED));
+  check('mask: inverted, it shows the picture only outside', is(15, 0.5, 0.5, RED) && is(15, 0.27, 0.27, RED) && is(15, 0.23, 0.5, BLUE) && is(15, 0.9, 0.9, BLUE));
+  check('mask: an ellipse leaves the corners of its box out', is(25, 0.5, 0.5, BLUE) && is(25, 0.5, 0.27, BLUE) && is(25, 0.27, 0.5, BLUE) && is(25, 0.29, 0.29, RED) && is(25, 0.71, 0.71, RED), [at(e[25], 0.5, 0.27, 2), at(e[25], 0.29, 0.29, 2)].join(' | '));
+  // A feather of 100 px is centred on the edge at x = 320: half way there, a quarter 25 px outside, three quarters 25 px inside.
+  const px = (f, x) => at(e[f], x / W, 0.5, 1);
+  check('mask: the feather is a straight ramp across the edge', near(px(35, 320), blend(0.5), 10) && near(px(35, 295), blend(0.25), 10) && near(px(35, 345), blend(0.75), 10) && near(px(35, 260), RED, 8) && near(px(35, 380), BLUE, 8), [px(35, 295), px(35, 320), px(35, 345)].join(' | '));
+  check('mask: it moves and scales with the picture', is(45, 0.75, 0.5, BLUE) && is(45, 0.64, 0.5, BLUE) && is(45, 0.61, 0.5, RED) && is(45, 0.75, 0.36, RED) && is(45, 0.5, 0.5, RED), [at(e[45], 0.64, 0.5, 2), at(e[45], 0.61, 0.5, 2)].join(' | '));
+  check('mask: an inverted feathered ellipse cuts a soft hole', is(55, 0.25, 0.75, RED) && is(55, 0.5, 0.5, BLUE) && is(55, 0.25, 0.3, BLUE) && !is(55, 0.25 + 0.1, 0.75, RED) && !is(55, 0.25 + 0.1, 0.75, BLUE), at(e[55], 0.35, 0.75, 2).join(','));
+};
+
 const wanted = process.argv.slice(2);
 for (const [name, run] of Object.entries(scenarios)) {
   if (wanted.length && !wanted.includes(name)) continue;
