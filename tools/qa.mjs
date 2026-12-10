@@ -1067,6 +1067,50 @@ Object.assign(scenarios, {
   },
 });
 
+Object.assign(scenarios, {
+  /** Subtitles: the key, typing the text, editing on the timeline, the export choices. */
+  async subs() {
+    await reset(['num1080.mp4']);
+    await q("Q.put('v1', 'num1080.mp4', 0, 300); K.player.seek(30);");
+    const subs = () => q("const s = K.store.seq; const tr = s.tracks.find((t) => t.subs); return s.clips.filter((c) => c.track === tr?.id).sort((a, b) => a.start - b.start).map((c) => [c.start, c.len, c.title.text]);");
+    await key('Ctrl+Alt+KeyC');
+    const focus = await q("return document.activeElement?.dataset.k;");
+    await app.type('First line');
+    await key('Tab');
+    check('Ctrl+Alt+C adds a two-second subtitle at the playhead with the cursor in its text', focus === 'title.text' && same(await subs(), [[30, 60, 'First line']]), `${focus} ${JSON.stringify(await subs())}`);
+    const labels = await q("return [...document.querySelectorAll('.track-header .btn span')].map((s) => s.textContent);");
+    check('the subtitle track sits on top and is named CC', labels[0] === 'CC' && labels.includes('V1') && labels.includes('V2'), labels);
+    await q('K.store.select([]); K.player.seek(0);');
+    await key('Ctrl+KeyT');
+    const titleTrack = await q("const c = K.store.seq.clips.find((x) => x.title && !K.store.seq.tracks.find((t) => t.id === x.track).subs); return K.store.seq.tracks.find((t) => t.id === c.track).subs === true ? 'subs' : c.track;");
+    check('a title still goes on a normal track, under the subtitles', titleTrack === 'v2', titleTrack);
+    await key('Ctrl+KeyZ');
+    const whiteAt = async (f) => q(`const { o, g } = await Q.show(${f}); const d = g.getImageData(0, Math.floor(o.height * 0.8), o.width, Math.floor(o.height * 0.17)).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 200 && d[i + 1] > 200 && d[i + 2] > 200) n++; return n;`);
+    const shown = [await whiteAt(50), await whiteAt(100)];
+    check('the subtitle shows near the bottom of the picture while it lasts', shown[0] > shown[1] + 200, shown);
+    // It is a clip like any other: select it on the CC track, cut it at the playhead, delete the second half.
+    const cc = await q("return K.store.seq.tracks.find((t) => t.subs).id;");
+    await press(40, cc);
+    await q('K.player.seek(60);');
+    await key('Ctrl+KeyK');
+    await press(75, cc);
+    await key('Delete');
+    check('a subtitle can be cut and deleted on the timeline', same(await subs(), [[30, 30, 'First line']]), await subs());
+    await pull([45, cc], [105, cc]);
+    check('and dragged to another time', same((await subs())[0].slice(0, 2), [90, 30]), await subs());
+    const srt = await q('return K.subs.exportText();');
+    check('the subtitle file text follows the timeline', srt === '1\n00:00:03,000 --> 00:00:04,000\nFirst line\n', JSON.stringify(srt));
+    for (let i = 0; i < 3; i++) await key('Ctrl+KeyM');
+    const options = await q("const sel = [...document.querySelectorAll('dialog[open] select')].find((s) => [...s.options].some((o) => o.value === 'burn')); return [document.querySelectorAll('dialog[open]').length, sel ? [...sel.options].map((o) => o.textContent) : null];");
+    check('the export dialog opens once and offers the three subtitle choices', same(options, [1, ['Burn into the video', 'Write an .srt file next to the video', 'Leave out']]), options);
+    await key('Escape');
+    await clickOn('.topbar .btn', 'Menu');
+    const menu = await q("return [...document.querySelectorAll('.menu-item .menu-label')].map((e) => e.textContent);");
+    check('the menu has Import subtitles and Export subtitles', menu.includes('Import subtitles…') && menu.includes('Export subtitles…'), menu);
+    await key('Escape');
+  },
+});
+
 const wanted = process.argv.slice(2);
 for (const [name, run] of Object.entries(scenarios)) {
   if (wanted.length && !wanted.includes(name)) continue;

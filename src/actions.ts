@@ -5,18 +5,19 @@ import { luts } from './luts';
 import { media } from './media';
 import {
   Clip, Project, TrackKind, addTrack, carve, clipEnd, cloneClip, copyLook, editPoints, insertGap, keyFrames, neighbour, newProject,
-  normalizeProject, placeAdjustment, placeMedia, placeTitle, removeClips, rippleDelete, rippleRange, seqEnd, setReverse, splitAt, trackById,
-  uid,
+  normalizeProject, placeAdjustment, placeMedia, placeSubtitle, placeTitle, removeClips, rippleDelete, rippleRange, seqEnd, setReverse, splitAt, trackById,
+  subtitles, uid,
   withLinked,
 } from './model';
 import {
-  Picked, autosavePath, baseName, fileExists, isTauri, pickLut, pickMedia, pickProject, pickSavePath, pickSequenceFrame,
+  Picked, autosavePath, baseName, fileExists, isTauri, pickLut, pickMedia, pickProject, pickSavePath, pickSequenceFrame, pickTextFile,
   readText, removeFile, writeText,
 } from './platform';
 import { player } from './player';
 import { bin, inspector } from './panels';
 import { scopes } from './scopes';
 import { setSetting, settings } from './settings';
+import { formatSrt, parseSrt } from './srt';
 import { store } from './store';
 import { timeline, toggleSnapping } from './timeline';
 import { choiceDialog, toast } from './ui';
@@ -260,6 +261,60 @@ function addTitle(): void {
   store.select([id]);
 }
 
+/** Puts the subtitles of SubRip text on the subtitle track. Returns how many there were. */
+export function importSrtText(text: string): number {
+  const cues = parseSrt(text);
+  if (!cues.length) return 0;
+  store.edit((s) => {
+    cues.forEach((cue, i) => {
+      const start = Math.round(cue.start * s.fps);
+      // A subtitle ends where the next one starts at the latest.
+      const end = Math.min(Math.round(cue.end * s.fps), cues[i + 1] ? Math.round(cues[i + 1].start * s.fps) : Infinity);
+      if (end > start) placeSubtitle(s, { start, len: end - start, text: cue.text });
+    });
+  });
+  return cues.length;
+}
+
+/** The subtitles of the sequence as SubRip text. */
+export function srtText(): string {
+  const { fps } = store.seq;
+  return formatSrt(subtitles(store.seq).map((s) => ({ start: s.start / fps, end: (s.start + s.len) / fps, text: s.text })));
+}
+
+async function importSubtitles(): Promise<void> {
+  const picked = await pickTextFile(t('subs.fileType'), 'srt');
+  if (!picked) return;
+  const count = importSrtText(picked.text);
+  toast(count ? t('subs.imported', { count }) : t('subs.invalid'), count ? 'info' : 'error');
+}
+
+async function exportSubtitles(): Promise<void> {
+  if (!subtitles(store.seq).length) {
+    toast(t('subs.none'), 'error');
+    return;
+  }
+  const name = `${store.path ? baseName(store.path).replace(/\.kesit$/i, '') : t('top.untitled')}.srt`;
+  const path = await pickSavePath(name, t('subs.fileType'), 'srt');
+  if (!path) return;
+  try {
+    await writeText(path, srtText());
+    toast(t('subs.saved'));
+  } catch (e) {
+    toast(e instanceof Error ? e.message : String(e), 'error');
+  }
+}
+
+/** Adds a two-second subtitle at the playhead and puts the cursor in its text. */
+function addSubtitle(): void {
+  let id = '';
+  store.edit((s) => {
+    id = placeSubtitle(s, { start: player.frame, len: Math.round(2 * s.fps), text: t('subs.default') });
+  });
+  store.select([id]);
+  inspector.focus('title', 'title.text');
+}
+
 function addAdjustment(): void {
   let id = '';
   store.edit((s) => {
@@ -435,6 +490,9 @@ export function registerCommands(): void {
 
     c('clip.addTitle', 'clip', 'title', 'Ctrl+KeyT', addTitle),
     c('clip.addAdjustment', 'clip', 'adjust', '', addAdjustment),
+    c('subs.add', 'clip', 'subtitles', 'Ctrl+Alt+KeyC', addSubtitle),
+    c('subs.import', 'file', 'subtitles', '', importSubtitles),
+    c('subs.export', 'file', 'subtitles', '', exportSubtitles),
     c('clip.videoTransition', 'clip', 'transition', 'Ctrl+KeyD', () => addTransition('video')),
     c('clip.audioTransition', 'clip', 'crossfade', 'Ctrl+Shift+KeyD', () => addTransition('audio')),
     c('clip.speed', 'clip', 'speed', 'Ctrl+KeyR', () => inspector.focus('speed', 'speed')),

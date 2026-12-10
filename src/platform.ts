@@ -73,13 +73,15 @@ export async function pickProject(filterName: string): Promise<{ path: string | 
   return path ? { path, text: await readText(path) } : null;
 }
 
-/** Lets the user choose a .cube file. The key is its path, or just its name in a browser. */
-export async function pickLut(filterName: string): Promise<{ key: string; text: string } | null> {
+export const pickLut = (filterName: string) => pickTextFile(filterName, 'cube');
+
+/** Lets the user choose one text file of a kind. The key is its path, or just its name in a browser. */
+export async function pickTextFile(filterName: string, ext: string): Promise<{ key: string; text: string } | null> {
   if (!isTauri) {
-    const [file] = await pickFiles('.cube', false);
+    const [file] = await pickFiles(`.${ext}`, false);
     return file ? { key: file.name, text: await file.text() } : null;
   }
-  const path = await exclusive(() => open({ multiple: false, filters: [{ name: filterName, extensions: ['cube'] }] }));
+  const path = await exclusive(() => open({ multiple: false, filters: [{ name: filterName, extensions: [ext] }] }));
   return path ? { key: path, text: await readText(path) } : null;
 }
 

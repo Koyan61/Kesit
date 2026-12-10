@@ -6,6 +6,8 @@ export interface Track {
   kind: TrackKind;
   /** Audio tracks are silenced, video tracks are hidden. */
   muted: boolean;
+  /** A video track that holds subtitles. It stays above the other video tracks. */
+  subs?: boolean;
 }
 
 export type Ease = 'linear' | 'ease' | 'hold';
@@ -45,6 +47,8 @@ export interface Title {
   outlineColor: string;
   shadow: number;
   shadowColor: string;
+  /** Breaks lines that are wider than the frame. */
+  wrap?: boolean;
 }
 
 /** All times are in frames at the sequence frame rate. */
@@ -681,10 +685,11 @@ export function editPoints(s: Sequence): number[] {
   return [...pts].sort((p, q) => p - q);
 }
 
-export function addTrack(s: Sequence, kind: TrackKind): Track {
+export function addTrack(s: Sequence, kind: TrackKind, subs = false): Track {
   const t: Track = { id: uid(), kind, muted: false };
+  if (subs) t.subs = true;
   if (kind === 'video') {
-    const lastVideo = s.tracks.map((x) => x.kind).lastIndexOf('video');
+    const lastVideo = s.tracks.map((x) => (subs || !x.subs ? x.kind : '')).lastIndexOf('video');
     s.tracks.splice(lastVideo + 1, 0, t);
   } else {
     s.tracks.push(t);
@@ -749,17 +754,44 @@ export function placeAdjustment(s: Sequence, frame: number): string {
 /** Puts a five-second clip without media on the lowest track that has nothing at or above it during that time. */
 function placeAbove(s: Sequence, frame: number, what: Partial<Clip>): string {
   const len = Math.round(STILL_SECONDS * s.fps);
-  let lanes = tracksOf(s, 'video');
+  const free = () => tracksOf(s, 'video').filter((t) => !t.subs);
+  let lanes = free();
   const busy = (t: Track) => s.clips.some((c) => c.track === t.id && c.start < frame + len && clipEnd(c) > frame);
   const index = lanes.reduce((top, t, i) => (busy(t) ? i + 1 : top), 0);
   if (index >= lanes.length) {
     addTrack(s, 'video');
-    lanes = tracksOf(s, 'video');
+    lanes = free();
   }
   s.autoSize = false;
   const clip = makeClip({ track: lanes[index].id, media: '', start: frame, len, ...what });
   s.clips.push(clip);
   return clip.id;
+}
+
+export interface Subtitle {
+  start: number;
+  len: number;
+  text: string;
+}
+
+/** Puts a subtitle on the subtitle track, making that track when there is none. Returns the id of the new clip. */
+export function placeSubtitle(s: Sequence, sub: Subtitle): string {
+  const track = s.tracks.find((t) => t.subs) ?? addTrack(s, 'video', true);
+  const title: Title = { ...defaultTitle(sub.text, s.height), size: Math.round(s.height / 20), outline: Math.max(1, Math.round(s.height / 270)), wrap: true };
+  const clip = makeClip({ track: track.id, media: '', start: sub.start, len: Math.max(1, sub.len), title, y: Math.round(s.height * 0.38) });
+  carve(s, track.id, clip.start, clipEnd(clip), new Set());
+  s.clips.push(clip);
+  s.autoSize = false;
+  return clip.id;
+}
+
+/** Every subtitle of the sequence in order of time. */
+export function subtitles(s: Sequence): Subtitle[] {
+  const tracks = new Set(s.tracks.filter((t) => t.subs).map((t) => t.id));
+  return s.clips
+    .filter((c) => tracks.has(c.track) && c.title?.text.trim())
+    .map((c) => ({ start: c.start, len: c.len, text: c.title!.text }))
+    .sort((p, q) => p.start - q.start);
 }
 
 export function formatTimecode(frame: number, fps: number): string {

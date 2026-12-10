@@ -5,11 +5,13 @@ import type { VideoSample } from 'mediabunny';
 import { playClip } from './audio';
 import { luts } from './luts';
 import { FrameSource, media } from './media';
-import { Sequence, mediaFrames, seqEnd, sourceAt, stepOf, trackById, visibleClips } from './model';
-import { downloadBlob, ffmpegVersion, isTauri, openExportFile } from './platform';
+import { Sequence, mediaFrames, seqEnd, sourceAt, stepOf, subtitles, trackById, visibleClips } from './model';
+import { downloadBlob, ffmpegVersion, isTauri, openExportFile, writeText } from './platform';
+import { formatSrt } from './srt';
 import { Drawable, Renderer, composite } from './render';
 
 export type ExportCodec = 'avc' | 'hevc';
+export type SubtitleMode = 'burn' | 'file' | 'none';
 
 export interface ExportOptions {
   path: string;
@@ -21,6 +23,8 @@ export interface ExportOptions {
   /** Frame range [from, to). */
   from: number;
   to: number;
+  /** Subtitles are drawn into the picture unless this says to write them to a file next to the video or to leave them out. */
+  subtitles?: SubtitleMode;
 }
 
 export interface ExportPreset {
@@ -130,6 +134,8 @@ export async function exportVideo(
   cancelled: () => boolean,
 ): Promise<ExportResult> {
   const { fps } = seq;
+  const subtitleMode = opts.subtitles ?? 'burn';
+  if (subtitleMode !== 'burn') seq = { ...seq, tracks: seq.tracks.map((t) => (t.subs ? { ...t, muted: true } : t)) };
   const to = Math.min(opts.to, seqEnd(seq));
   const total = to - opts.from;
   if (total <= 0) throw new Error('empty range');
@@ -217,6 +223,13 @@ export async function exportVideo(
     await closeCursors();
     await output.finalize();
     renderer.dispose();
+    if (subtitleMode === 'file') {
+      // Times count from the first exported frame; subtitles outside the range are left out.
+      const cues = subtitles(seq)
+        .filter((s) => s.start < to && s.start + s.len > opts.from)
+        .map((s) => ({ start: (Math.max(s.start, opts.from) - opts.from) / fps, end: (Math.min(s.start + s.len, to) - opts.from) / fps, text: s.text }));
+      await writeText(opts.path.replace(/\.[^.\\/]+$/, '') + '.srt', formatSrt(cues));
+    }
     if (file && route === 'ffmpeg') {
       const watch = setInterval(() => cancelled() && void file.abort(), 200);
       try {

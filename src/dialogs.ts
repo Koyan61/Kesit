@@ -1,7 +1,7 @@
-import { EXPORT_PRESETS, ExportCodec, exportRoute, exportVideo, suggestMbps } from './exporter';
+import { EXPORT_PRESETS, ExportCodec, SubtitleMode, exportRoute, exportVideo, suggestMbps } from './exporter';
 import { t } from './i18n';
 import { Command, allCommands, bindingOf, comboFromEvent, comboLabel, findByBinding, resetBindings, setBinding } from './keys';
-import { MARKER_COLOURS, MarkerColour, clipEnd, formatTimecode, seqEnd } from './model';
+import { MARKER_COLOURS, MarkerColour, clipEnd, formatTimecode, seqEnd, subtitles } from './model';
 import { appVersion, baseName, ffmpegVersion, isTauri, pickSavePath, reveal } from './platform';
 import { player } from './player';
 import { Lang, Theme, setSetting, settings } from './settings';
@@ -62,7 +62,9 @@ export function openExportDialog(): void {
     mbps: suggestMbps(seq.width, seq.height, seq.fps),
     codec: 'avc' as ExportCodec,
     range: hasMarks ? 'marks' : 'all',
+    subtitles: 'burn' as SubtitleMode,
   };
+  const hasSubtitles = subtitles(seq).length > 0;
   const form = h('div', { class: 'form' });
   const render = () => {
     const custom = () => {
@@ -89,6 +91,9 @@ export function openExportDialog(): void {
         ['all', t('export.range.all')],
         ...(hasMarks ? [['marks', t('export.range.marks')] as [string, string]] : []),
       ], (v) => (state.range = v))),
+      ...(hasSubtitles ? [field(t('export.subtitles'), select<SubtitleMode>(state.subtitles, [
+        ['burn', t('export.subtitles.burn')], ['file', t('export.subtitles.file')], ['none', t('export.subtitles.none')],
+      ], (v) => (state.subtitles = v)))] : []),
       h('p', { class: 'hint' }, t('export.note', { fps: seq.fps })));
   };
   render();
@@ -111,7 +116,7 @@ export function openExportDialog(): void {
         dlg.close();
         const from = state.range === 'marks' ? seq.inPoint ?? 0 : 0;
         const to = state.range === 'marks' ? seq.outPoint ?? end : end;
-        void runExport({ path, width, height, bitrate, codec: state.codec, from, to });
+        void runExport({ path, width, height, bitrate, codec: state.codec, from, to, subtitles: state.subtitles });
       },
     }),
   ]);

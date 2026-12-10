@@ -279,11 +279,29 @@ function titleCanvas(title: Title, width: number, height: number, k: number): Of
   const canvas = new OffscreenCanvas(width, height);
   const ctx = canvas.getContext('2d')!;
   const size = title.size * k;
-  const lines = title.text.split('\n');
+  ctx.font = `${size}px "${title.font.replace(/"/g, '')}", "Segoe UI", sans-serif`;
+  let lines = title.text.split('\n');
+  if (title.wrap) {
+    const room = width * 0.9;
+    lines = lines.flatMap((line) => {
+      const out: string[] = [];
+      let cur = '';
+      for (const word of line.split(' ')) {
+        const next = cur ? `${cur} ${word}` : word;
+        if (cur && ctx.measureText(next).width > room) {
+          out.push(cur);
+          cur = word;
+        } else {
+          cur = next;
+        }
+      }
+      out.push(cur);
+      return out;
+    });
+  }
   const lineHeight = size * 1.2;
   const x = title.align === 'left' ? width * 0.05 : title.align === 'right' ? width * 0.95 : width / 2;
   const y = height / 2 - ((lines.length - 1) * lineHeight) / 2;
-  ctx.font = `${size}px "${title.font.replace(/"/g, '')}", "Segoe UI", sans-serif`;
   ctx.textAlign = title.align;
   ctx.textBaseline = 'middle';
   ctx.lineJoin = 'round';

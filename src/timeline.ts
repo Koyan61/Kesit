@@ -117,7 +117,7 @@ class Timeline {
       this.timecode,
       h('div', { class: 'group' }, tool('select', 'select'), tool('razor', 'razor'), tool('ripple', 'ripple'), tool('roll', 'roll'), tool('slip', 'slip')),
       h('div', { class: 'group' }, cmd('view.snap', 'snap', settings.snapping ? 'active' : ''), cmd('edit.split', 'split'), cmd('marker.add', 'marker')),
-      h('div', { class: 'group' }, cmd('clip.addTitle', 'title'), cmd('clip.addAdjustment', 'adjust'), cmd('clip.videoTransition', 'transition')),
+      h('div', { class: 'group' }, cmd('clip.addTitle', 'title'), cmd('subs.add', 'subtitles'), cmd('clip.addAdjustment', 'adjust'), cmd('clip.videoTransition', 'transition')),
       h('div', { class: 'spacer' }),
       h('div', { class: 'group' },
         button({ icon: 'plus', label: t('timeline.addVideo'), onClick: () => run('track.addVideo') }),
@@ -136,6 +136,7 @@ class Timeline {
   }
 
   private trackLabel(track: Track): string {
+    if (track.subs) return t('track.subs');
     const list = tracksOf(store.seq, track.kind);
     return `${track.kind === 'video' ? 'V' : 'A'}${list.indexOf(track) + 1}`;
   }

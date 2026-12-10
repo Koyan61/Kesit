@@ -5,7 +5,7 @@
 //   node --experimental-websocket tools/check.mjs speed fades  only these
 // Needs FFmpeg on the PATH. Test clips are made on the first run, in test-media/check.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -15,6 +15,7 @@ const PORT = process.env.CDP_PORT ?? '9223';
 const W = 1280;
 const H = 720;
 mkdirSync(OUT, { recursive: true });
+for (const old of ['subs-side.srt', 'subs-none.srt']) rmSync(`${OUT}/${old}`, { force: true });
 
 /** Makes the test clips: a grey ramp that names its own frame, two solid colours, a test pattern and a LUT. */
 function makeMedia() {
@@ -942,6 +943,39 @@ scenarios.grade = async () => {
   const vib = src.map((x) => Math.round(255 * Math.min(1, Math.max(0, y + (x - y) * k))));
   check('grade: vibrance +100 adds colour to a pale tone', near(c('vibrance', ...spot), vib, 8) && vib[1] - vib[0] > (src[1] - src[0]) * 255 * 1.5, `${c('cast', ...spot)} -> ${c('vibrance', ...spot)} want ${vib}`);
   check('grade: sharpen raises fine detail and keeps flat areas', detail(e[frameOf('sharp')]) > detail(e[frameOf('pattern')]) * 1.1 && near(c('sharpGrey'), c('mid'), 2) && Math.abs(mean(e[frameOf('sharp')]) - mean(e[frameOf('pattern')])) < 4, `detail ${detail(e[frameOf('pattern')]).toFixed(1)} -> ${detail(e[frameOf('sharp')]).toFixed(1)}`);
+};
+
+scenarios.subs = async () => {
+  const long = 'This line is far too long to fit across the frame at this size and so it has to be broken into more than one line';
+  const srt = `﻿1\r\n00:00:00,500 --> 00:00:01,500\r\n<i>HELLO</i>\r\n\r\n2\r\n00:00:02,000 --> 00:00:03,000\r\nTwo\r\nlines çğ\r\n\r\n3\r\n00:00:03,200 --> 00:00:04,000\r\n${long}\r\n`;
+  const clean = `1\n00:00:00,500 --> 00:00:01,500\nHELLO\n\n2\n00:00:02,000 --> 00:00:03,000\nTwo\nlines çğ\n\n3\n00:00:03,200 --> 00:00:04,000\n${long}\n`;
+  const r = await scenario('subs', `
+    __t.put(__t.clip('v1', 'red.mp4', 0, 120));
+    window.__subs = kesit.subs.importText(${JSON.stringify(srt)});
+  `, [30, 50, 75, 105]);
+  const state = await ev(`
+    const s = kesit.store.seq, track = s.tracks.find((t) => t.subs);
+    const clips = s.clips.filter((c) => c.track === track?.id).sort((a, b) => a.start - b.start);
+    return { count: window.__subs, top: s.tracks.filter((t) => t.kind === 'video').pop() === track, clips: clips.map((c) => [c.start, c.len, c.title.text.split('\\n')[0]]), text: kesit.subs.exportText() };
+  `);
+  check('subs: three subtitles land on a subtitle track above the footage', state.count === 3 && state.top && JSON.stringify(state.clips.map((c) => c.slice(0, 2))) === '[[15,30],[60,30],[96,24]]' && state.clips[0][2] === 'HELLO', JSON.stringify(state.clips));
+  check('subs: writing them out again gives the same file, tidied', state.text === clean, JSON.stringify(state.text).slice(0, 120));
+  // White text with a dark outline in the lower part of the frame.
+  const white = (buf) => { const box = { n: 0, x0: W, x1: 0, y0: H, y1: 0 }; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 3; if (buf[i] > 200 && buf[i + 1] > 200 && buf[i + 2] > 200) { box.n++; box.x0 = Math.min(box.x0, x); box.x1 = Math.max(box.x1, x); box.y0 = Math.min(box.y0, y); box.y1 = Math.max(box.y1, y); } } return box; };
+  const e = r.exported;
+  const [one, none, two, wide] = [white(e[30]), white(e[50]), white(e[75]), white(e[105])];
+  check('subs: the text is burnt in near the bottom while its subtitle lasts', one.n > 300 && one.y0 > H * 0.75 && one.y1 < H * 0.97 && Math.abs((one.x0 + one.x1) / 2 - W / 2) < 20 && none.n === 0, `${JSON.stringify(one)} / ${none.n}`);
+  check('subs: two lines stand taller than one', two.y1 - two.y0 > (one.y1 - one.y0) * 1.7, `${one.y1 - one.y0} px and ${two.y1 - two.y0} px`);
+  check('subs: a long line is broken to fit the frame', wide.x0 > W * 0.03 && wide.x1 < W * 0.97 && wide.y1 - wide.y0 > (one.y1 - one.y0) * 1.7, JSON.stringify(wide));
+  // A side file instead: no text in the picture, times counted from the first exported frame.
+  const file = `${OUT}/subs-side.mp4`;
+  await ev(`const seq = structuredClone(kesit.store.seq); return await kesit.exportVideo(seq, { path: ${JSON.stringify(file)}, width: ${W}, height: ${H}, bitrate: 20e6, codec: 'avc', from: 15, to: 90, subtitles: 'file' }, () => {}, () => false);`);
+  const side = existsSync(`${OUT}/subs-side.srt`) ? readFileSync(`${OUT}/subs-side.srt`, 'utf8') : '';
+  check('subs: the side file holds the subtitles of the exported range, shifted to its start', side === '1\n00:00:00,000 --> 00:00:01,000\nHELLO\n\n2\n00:00:01,500 --> 00:00:02,500\nTwo\nlines çğ\n', JSON.stringify(side));
+  check('subs: with a side file the picture carries no text', white(exportFrame(file, 15)).n === 0 && near(at(exportFrame(file, 15), 0.5, 0.88), RED, 8));
+  const hidden = `${OUT}/subs-none.mp4`;
+  await ev(`const seq = structuredClone(kesit.store.seq); return await kesit.exportVideo(seq, { path: ${JSON.stringify(hidden)}, width: ${W}, height: ${H}, bitrate: 20e6, codec: 'avc', from: 0, to: 60, subtitles: 'none' }, () => {}, () => false);`);
+  check('subs: left out, there is no text and no side file', white(exportFrame(hidden, 30)).n === 0 && !existsSync(`${OUT}/subs-none.srt`));
 };
 
 const wanted = process.argv.slice(2);

@@ -38,7 +38,8 @@ class Topbar {
       onClick: () => showMenu(menu, [
         menuItem('file.new', 'new'), menuItem('file.open', 'open'), menuItem('file.save', 'save'),
         menuItem('file.saveAs', 'saveAs'), null,
-        menuItem('file.import', 'import'), menuItem('file.importSequence', 'sequence'), menuItem('file.export', 'export'), null,
+        menuItem('file.import', 'import'), menuItem('file.importSequence', 'sequence'), menuItem('subs.import', 'subtitles'), null,
+        menuItem('file.export', 'export'), menuItem('subs.export', 'subtitles'), null,
         menuItem('app.projectSettings', 'project'), menuItem('app.settings', 'settings'), menuItem('app.about', 'info'),
       ]),
     });
