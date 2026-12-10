@@ -7,8 +7,8 @@ Decision history and test findings for Kesit. Code comments stay short; the reas
 Phase 1 (0.1.0) is the core editor: import, multi-track timeline, razor/trim/ripple/slip, snapping, undo, real-time
 preview, waveforms, export presets, autosave, dark/light, EN/TR, rebindable keys. Phase 2 (0.2.0, finished 2026-12-09)
 is the trailer tools: titles, transitions, keyframes, speed/reverse/freeze, audio fades, colour and LUTs, crop and
-blur. Phase 3 (blend modes, masks, chroma key, markers, nesting, subtitles, audio effects) is not started. Left out on
-purpose: cloud templates, AI features, multicam, collaboration, VST/OFX plugins.
+blur. Phase 3 (0.4.0, 2026-12-10: blend modes, masks, chroma key, adjustment layers, colour grading, markers,
+nesting, subtitles, audio effects) is described in [phase3.md](phase3.md). Left out on purpose: cloud templates, AI features, multicam, collaboration, VST/OFX plugins.
 
 0.3.0 (2026-12-09) is a quality pass, asked for as "check the features if they actually work correctly or they are
 industry standard": every feature was driven in the desktop app with real mouse and key input, compared with

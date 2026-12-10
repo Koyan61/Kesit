@@ -63,3 +63,21 @@ J/K/L, paste and transitions; points the pages do not settle are marked "from us
 - No track lock, solo, or deleting a track from the interface.
 - A missing media file cannot be relinked from the interface.
 - No scroll bar under the timeline: the wheel and the playhead move the view.
+
+## Phase 3 features against Premiere Pro (0.4.0, 2026-12-10)
+
+Compared from knowledge of Premiere's behaviour and default keys; Adobe's pages were not read again for this
+round, so treat the "Premiere" column as from use.
+
+| Feature | Premiere | Kesit | Difference on purpose |
+|---|---|---|---|
+| Blend modes | Opacity > Blend Mode, 27 modes | Ten modes, in the Video section under Opacity | Fewer modes; the common ones |
+| Green screen | Ultra Key: key colour, matte, spill | One section: key colour, tolerance, softness, spill removal | Simpler matte controls |
+| Masks | On any effect: ellipse, rectangle, pen; feather, expansion, invert; tracked and keyed | One mask per clip on its opacity: rectangle or ellipse, feather, invert | No pen, no tracking, no keys |
+| Adjustment layer | A project item dragged to a track; its Motion limits the area | A button puts a five-second layer above the footage; position and scale are ignored, crop and mask limit the area | Made in place, like titles |
+| Colour | Lumetri: basic, creative, curves, wheels, HSL secondary, vignette; Lumetri scopes | The same groups in the Inspector; scopes as a small panel over the preview | No hue/saturation curves, no colour match |
+| Paste Attributes | Ctrl+Alt+V, asks which attributes | Ctrl+Alt+V pastes the whole look at once | No question |
+| Markers | M adds, M on a marker opens it; Shift+M next, Ctrl+Shift+M previous; Ctrl+Alt+M clears, Ctrl+Alt+Shift+M clears all | Same keys | Sequence markers only; they do not ripple |
+| Subtitles | Captions track; import SRT; export burnt in, sidecar or none; Ctrl+Alt+C adds a caption | Same choices and key | Subtitles are title clips, so they have every clip control |
+| Audio effects | Parametric EQ, Dynamics, Essential Sound ducking that writes keyframes | Three-band EQ, compressor, ducking that follows the other track live | No keyframes written; compressor works from measured peaks |
+| Nesting | Clip > Nest, asks a name; double click opens it; no default key | Nest button names it by number; rename in the Inspector; double click opens; Back button | No name question |

@@ -24,10 +24,13 @@ Dev builds expose `window.kesit`; a release build does not, so the scripts canno
   tools, zoom, wheel), `export` (frame numbers and beeps read back from the exported file, pitch and level with
   speed changes), `more` (slip, snapping, scrubbing, Q/W, link, image sequence, frame-rate change, both
   languages), `panels` (dialogs open once, shortcut settings, unsaved-changes prompt, title, transition, frame
-  hold, typing in the inspector, keyframes, fade handle, track buttons), `play` (real-time playback, sound while
+  hold, typing in the inspector, keyframes, fade handle, track buttons), `effects` (blend mode, green
+  screen, mask, adjustment layer), `grading` (typing, dragging the wheels and the curve, paste attributes, scopes),
+  `markers`, `subs`, `sound`, `nest` (these six since 0.4.0; 205 checks in all on 2026-12-10), `play` (real-time playback, sound while
   shuttling recorded from the app's own audio output, pictures per second backward), `media` (every clip above).
-- `tools/check.mjs`: the renderer and exporter (175 checks): each effect's exported frame against the preview
-  frame and against the value it should have, sound levels, old project files, H.265 and 4K.
+- `tools/check.mjs`: the renderer and exporter (328 checks on 2026-12-10): each effect's exported frame
+  against the preview frame and against the value it should have, sound levels, old project files, H.265 and 4K.
+  Since 0.4.0 also `blend`, `chroma`, `mask`, `adjust`, `grade`, `subs`, `sound` and `nest`.
 - `tools/qa-native.ps1`: PowerShell helpers for what only Windows shows: it fills in the system Open and Save
   dialogs through UI Automation, sends the window a close request, and can drag a file out of Explorer.
 
@@ -40,6 +43,11 @@ Dev builds expose `window.kesit`; a release build does not, so the scripts canno
   measures against that.
 - FFmpeg's `-ac 1` adds the two channels at 0.707 each, so a level read from a downmix is 3 dB high. The scripts
   read the left channel.
+- Both tools close a restore-autosave question at start-up themselves, but a script of your own that runs right
+  after a page reload must do the same or it finds no `window.kesit`.
+- Do not edit anything under `src-tauri/` while a run is going: the dev app rebuilds and restarts.
+- The `effects` and `grading` scenarios of `qa.mjs` use the clips `check.mjs` makes (`test-media/check`), so run
+  `check.mjs` once first on a fresh checkout.
 - In a hidden browser pane `requestAnimationFrame` does not fire; drive `player.tick()` by hand there.
 - The `play` scenario records the sound by hooking `AudioNode.connect`; the hook is turned off again before any
   export, which uses an offline context.
@@ -55,6 +63,18 @@ Dev builds expose `window.kesit`; a release build does not, so the scripts canno
   Restore brought the project back, marked unsaved.
 - Start-up reopens the last project.
 
+## Runs on 2026-12-10 (0.4.0)
+
+- `check.mjs`, everything: 328 passed, 0 failed.
+- `qa.mjs`, everything, twice: 202 and 201 of 205. The failures were in older scenarios and different each time
+  (first run: a drop with snapping off, Ctrl+L, the ease of a new key; second run: one ripple-tool drag that did
+  nothing, and the three roll checks after it that build on it). Each of those scenarios passed when run again
+  on its own (`more` and `panels` 42 of 42, `edit` 49 of 49 twice). The ease failure is left-over state: the
+  Inspector keeps the last chosen interpolation, and `check.mjs` had just set it. The others look like a real
+  mouse press now and then not arriving as sent; the cause was not found. A store change with a clip selected
+  takes about 8 to 11 ms now that the Inspector has many more controls, which may play a part.
+- All new scenarios passed in both runs.
+
 ## Not verified
 
 - A real drag from Explorer onto the window. The script's drag did not start a drop, and it was not pursued
@@ -62,4 +82,7 @@ Dev builds expose `window.kesit`; a release build does not, so the scripts canno
   Tauri sends (the file was imported).
 - How it looks and sounds to a person. The pitch-kept sound was measured (pitch, level, timing), not listened to.
 - The direct H.265 route, the kept-H.264 case and `libx265` inside the app (unchanged since 0.2.1).
+- 0.4.0: the system dialogs for importing and exporting `.srt` files (the functions behind them are checked
+  through `kesit.subs`); the equaliser, compressor and ducking in the live preview (they share the code path of
+  the export, which is measured); the look of the wheels, curve and scopes beyond one screenshot.
 - The installer (`nsis` bundle).

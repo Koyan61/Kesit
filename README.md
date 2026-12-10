@@ -40,7 +40,12 @@ computer.
 | 🔀 **Blend your cuts** | Cross dissolve, dip to black and audio crossfades between clips, each as long as you like. Every sound clip has fade-in and fade-out handles you can drag. |
 | 🎬 **Animate with keyframes** | Position, size, rotation, opacity and volume can change over time, with straight or eased movement, or a sudden jump. |
 | ⏩ **Change the speed** | Slow motion, fast forward, reverse and freeze frames, for each clip. The sound keeps its pitch when you slow it down or speed it up, unless you switch that off. |
-| 🌈 **Correct the colour** | Exposure, contrast, saturation and temperature for each clip, and `.cube` LUT files for a finished look. |
+| 🌈 **Grade the colour** | Exposure, contrast, highlights, shadows, whites, blacks, temperature, tint, saturation, vibrance and hue. Colour wheels for shadows, midtones and highlights, tone curves for all colours or one, a vignette, sharpening, and `.cube` LUT files at any strength. Change just one colour with selective colour, and read the picture on the scopes: waveform, RGB parade, vectorscope and histogram. |
+| 🧪 **Combine pictures** | Ten blend modes (multiply, screen, overlay, add and more), a green screen key with spill removal, and rectangle or ellipse masks with a soft edge. An adjustment layer grades or blurs everything under it at once. |
+| 📌 **Mark your timeline** | Drop markers with M, give them a name and a colour, and jump between them. Clips snap to them. |
+| 💬 **Subtitles** | Open an `.srt` file or type subtitles yourself. They sit on their own track, and the export can burn them into the picture or write an `.srt` file next to the video. |
+| 🎧 **Shape the sound** | A three-band equaliser and a compressor for each sound clip, and ducking that turns the music down by itself while someone speaks. |
+| 🧩 **Sequences inside sequences** | Turn a group of clips into one clip, use it as often as you like, and double-click it to change what is inside. |
 | 💾 **Keep your work safe** | Undo and redo for every edit. Your project is saved in the background every 30 seconds and comes back after a crash. Closing with unsaved changes asks whether to save first. |
 | 🎨 **Made to be comfortable** | Light and dark mode, English and Turkish, and the keyboard shortcuts editors already know. Every shortcut can be changed. |
 
@@ -58,15 +63,19 @@ computer.
 Kesit is young. Version 0.1.0 was the core editor: import, timeline, preview and export. Version 0.2.0 added the tools
 a trailer needs: titles, transitions, keyframes, speed and colour. Version 0.3.0 went through every one of them and
 made them behave the way professional editors do: roll and insert edits, sound while shuttling, pitch that stays put
-when the speed changes, and many fixes.
+when the speed changes, and many fixes. Version 0.4.0 adds the finishing tools: blend modes, green screen, masks,
+adjustment layers, full colour grading with scopes, markers, subtitles, sound effects and nested sequences.
 
 | ✅ In this version | 🔜 Coming next |
 |---|---|
-| Import, multi-track timeline, cut, trim, ripple, roll, slip and insert | Blend modes and masks |
-| Real-time preview with sound | Green screen (chroma key) |
-| Titles, transitions, audio fades and crossfades | Markers and subtitles |
-| Keyframes, speed, reverse and freeze frames | Sequences inside sequences |
-| Colour correction, LUTs, crop and blur | Audio effects |
+| Import, multi-track timeline, cut, trim, ripple, roll, slip and insert | Keyframes for masks, colour and the green screen |
+| Real-time preview with sound | Free-form masks drawn on the picture |
+| Titles, transitions, audio fades and crossfades | Dragging keyframes in time, curved movement |
+| Keyframes, speed, reverse and freeze frames | Track lock and solo, a slide tool |
+| Colour grading, scopes, LUTs, crop and blur | Finding moved media files again |
+| Blend modes, green screen, masks, adjustment layers | Other subtitle formats and styled subtitles |
+| Markers, subtitles, nested sequences | |
+| Equaliser, compressor and automatic ducking | |
 | MP4 export (H.264 or H.265) with presets | |
 | Projects, autosave, themes, two languages, custom shortcuts | |
 
@@ -103,7 +112,9 @@ Then, in the program:
 | Delete / delete and close the gap | Del or ⌫ / Shift+Del | Link or unlink picture and sound | Ctrl+L |
 | Add a title | Ctrl+T | Speed | Ctrl+R |
 | Video / audio transition | Ctrl+D / Ctrl+Shift+D | Freeze frame at the playhead | Ctrl+Shift+F |
-| Previous / next keyframe | Alt+← / Alt+→ | | |
+| Previous / next keyframe | Alt+← / Alt+→ | Add a marker (again: open it) | M |
+| Next / previous marker | Shift+M / Ctrl+Shift+M | Clear the marker here / all markers | Ctrl+Alt+M / Ctrl+Shift+Alt+M |
+| Add a subtitle | Ctrl+Alt+C | Paste only the look of the copied clip | Ctrl+Alt+V |
 
 Shortcuts follow the position of the key, not the letter printed on it, so they are in the same place on every keyboard
 layout. Change any of them in **Settings** (Ctrl+,).
@@ -111,7 +122,9 @@ layout. Change any of them in **Settings** (Ctrl+,).
 **Mouse:** hold Ctrl while trimming to close the gap as you go, hold Alt to move a video clip without its sound,
 Shift+click to select more clips, and hold Ctrl while dropping a file from the Media list to insert it instead of
 overwriting. Scroll to move along the timeline, Ctrl+scroll or Alt+scroll to zoom, Shift+scroll to move up and down
-through the tracks. Drag the white dots at the top corners of a sound clip to fade it in and out.
+through the tracks. Drag the white dots at the top corners of a sound clip to fade it in and out. Double-click a
+marker to name it, and double-click a nested sequence to open it. On a colour wheel, drag the dot and double-click
+to put it back; on a curve, click the line to add a point and double-click a point to remove it.
 
 ## System requirements
 
@@ -139,6 +152,21 @@ through the tracks. Drag the white dots at the top corners of a sound clip to fa
 - H.265 export uses your graphics card where Windows offers an H.265 encoder for it. Where it offers none, Kesit
   exports H.264 and lets FFmpeg convert it to H.265, which takes a little longer and needs
   [FFmpeg](https://ffmpeg.org) installed. H.264 works everywhere, up to 4K.
+- Colour, green screen, mask and blend settings are fixed for the length of a clip: they cannot be animated with
+  keyframes yet. Cut the clip where a setting should change.
+- The green screen removes one colour. Start with the key colour picked from your screen, then raise the tolerance
+  until the screen is gone and the softness until the edge looks right.
+- An adjustment layer always covers the whole frame; its position, size and rotation are ignored. Crop it or give
+  it a mask to limit where it works.
+- The compressor and the ducking follow the loudness Kesit measured when the file was imported, in steps of a
+  fiftieth of a second. They even out speech and music well; they are not meant to catch single drum hits.
+- Ducking reacts to sound on the track you choose, wherever it comes from. Keep speech on a track of its own.
+- Subtitles are read from and written to `.srt` files. Italics and other styling in the file are dropped; all
+  subtitles are drawn in the style you set in the Inspector.
+- Markers stay where they are when a ripple edit moves the clips.
+- A nested sequence keeps the frame size and rate it was made with, and its clip cannot change speed. Everything
+  that shows the same nested sequence changes when you edit it.
+- The scopes measure the preview picture, so set the preview quality to Full for exact readings.
 - A single EXR, TGA or TIFF picture cannot be imported yet. Numbered sequences of them can.
 - Image sequences lose their transparency when they are converted. PNG pictures keep theirs.
 
