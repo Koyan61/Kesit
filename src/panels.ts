@@ -3,7 +3,7 @@ import { hint, run } from './keys';
 import { luts } from './luts';
 import { MediaItem, media } from './media';
 import {
-  Align, Clip, Ease, KeyProp, Sequence, Transition, TransitionKind, clipById, fitToSource, formatTimecode, keyAt,
+  Align, BLEND_MODES, BlendMode, Clip, Ease, KeyProp, Sequence, Transition, TransitionKind, clipById, fitToSource, formatTimecode, keyAt,
   mediaFrames, removeKey, resetLook, seqEnd, setKey, setReverse, setSpeed, trackById, valueAt,
 } from './model';
 import { baseName } from './platform';
@@ -416,7 +416,9 @@ class Inspector {
           anim('x', t('inspector.x'), video, {}),
           anim('y', t('inspector.y'), video, {}),
           anim('rotation', t('inspector.rotation'), video, { min: -3600, max: 3600 }),
-          anim('opacity', t('inspector.opacity'), video, { min: 0, max: 100 })),
+          anim('opacity', t('inspector.opacity'), video, { min: 0, max: 100 }),
+          field(t('inspector.blend'), select<BlendMode>(v0.blend, BLEND_MODES.map((m) => [m, t(`blend.${m}`)] as [BlendMode, string]),
+            (v) => this.commit(each(video, (c) => (c.blend = v)))))),
         section('crop', 'crop', t('inspector.crop'),
           num('cropL', t('crop.left'), v0.cropL, video, { min: 0, max: 100 }, (c, v) => (c.cropL = v)),
           num('cropT', t('crop.top'), v0.cropT, video, { min: 0, max: 100 }, (c, v) => (c.cropT = v)),

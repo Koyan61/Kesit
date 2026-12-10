@@ -12,6 +12,8 @@ export type Ease = 'linear' | 'ease' | 'hold';
 export type KeyProp = 'x' | 'y' | 'scale' | 'rotation' | 'opacity' | 'gain';
 export type TransitionKind = 'dissolve' | 'dip' | 'crossfade';
 export type Align = 'left' | 'center' | 'right';
+export const BLEND_MODES = ['normal', 'darken', 'multiply', 'lighten', 'screen', 'add', 'overlay', 'softLight', 'hardLight', 'difference'] as const;
+export type BlendMode = (typeof BLEND_MODES)[number];
 
 export interface Key {
   /** Frames from the start of the clip; may lie outside the clip after a trim or split. */
@@ -56,6 +58,8 @@ export interface Clip {
   /** Degrees, clockwise. */
   rotation: number;
   opacity: number;
+  /** How the picture is combined with the tracks below it. */
+  blend: BlendMode;
   /** Volume in dB. */
   gain: number;
   /** Playback rate in percent. */
@@ -130,7 +134,7 @@ const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 export const dbToGain = (db: number) => (db <= -60 ? 0 : Math.pow(10, db / 20));
 
 const CLIP_LOOK = {
-  scale: 100, x: 0, y: 0, rotation: 0, opacity: 100, gain: 0,
+  scale: 100, x: 0, y: 0, rotation: 0, opacity: 100, blend: 'normal' as BlendMode, gain: 0,
   speed: 100, reverse: false, freeze: false, fadeIn: 0, fadeOut: 0,
   exposure: 0, contrast: 0, saturation: 100, temperature: 0, lut: '',
   cropL: 0, cropT: 0, cropR: 0, cropB: 0, blur: 0,

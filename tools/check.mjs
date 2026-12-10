@@ -738,6 +738,41 @@ scenarios.playback = () => pageChecks('playback', `
   ok('no errors while playing', __errs.length === 0, __errs.join(' | '));
 `);
 
+/** Each blend mode against the value its formula gives for a grey picture under a red one. */
+scenarios.blend = async () => {
+  const modes = ['multiply', 'screen', 'add', 'overlay', 'difference', 'darken', 'lighten', 'softLight', 'hardLight'];
+  const r = await scenario('blend', `
+    const t = __t;
+    const modes = ${JSON.stringify(modes)};
+    t.put(t.clip('v1', 'ramp.mp4', 0, 140, { offset: 60, freeze: true }), t.clip('v2', 'red.mp4', 10, 10),
+          ...modes.map((blend, i) => t.clip('v2', 'red.mp4', 20 + i * 10, 10, { blend })),
+          t.clip('v2', 'red.mp4', 110, 10, { blend: 'multiply', opacity: 50 }),
+          t.clip('v2', 'blue.mp4', 120, 20, { blend: 'screen', scale: 50, transIn: { kind: 'dissolve', len: 10 } }));
+  `, [5, 15, ...modes.map((_, i) => 25 + i * 10), 112, 135]);
+  const e = r.exported;
+  const c = (f) => at(e[f], 0.5, 0.5);
+  const b = c(5).map((v) => v / 255);
+  const s = c(15).map((v) => v / 255);
+  const hard = (x, y) => (y < 0.5 ? 2 * x * y : 1 - 2 * (1 - x) * (1 - y));
+  const soft = (x, y) => {
+    const d = x < 0.25 ? ((16 * x - 12) * x + 4) * x : Math.sqrt(x);
+    return y < 0.5 ? x - (1 - 2 * y) * x * (1 - x) : x + (2 * y - 1) * (d - x);
+  };
+  const formula = {
+    multiply: (x, y) => x * y, screen: (x, y) => x + y - x * y, add: (x, y) => Math.min(1, x + y), overlay: (x, y) => hard(y, x),
+    difference: (x, y) => Math.abs(x - y), darken: Math.min, lighten: Math.max, softLight: soft, hardLight: hard,
+  };
+  const want = (mode, opacity = 1) => b.map((x, i) => Math.round(255 * (x * (1 - opacity) + formula[mode](x, s[i]) * opacity)));
+  modes.forEach((mode, i) => {
+    const f = 25 + i * 10;
+    check(`blend: ${mode} gives the value of its formula`, near(c(f), want(mode), 8), `${c(f).join(',')} want ${want(mode).join(',')}`);
+  });
+  check('blend: multiply at 50% opacity is half way', near(c(112), want('multiply', 0.5), 8), `${c(112).join(',')} want ${want('multiply', 0.5).join(',')}`);
+  // A half-size blue picture on screen: grey shows untouched around it.
+  const blue = at(e[135], 0.5, 0.5).map((v) => v / 255);
+  check('blend: a smaller picture blends only where it is', near(at(e[135], 0.1, 0.1), c(5), 6) && blue[2] > 0.95 && Math.abs(blue[0] - b[0]) < 0.04, `${at(e[135], 0.1, 0.1)} / ${at(e[135], 0.5, 0.5)}`);
+};
+
 const wanted = process.argv.slice(2);
 for (const [name, run] of Object.entries(scenarios)) {
   if (wanted.length && !wanted.includes(name)) continue;

@@ -851,6 +851,36 @@ Object.assign(scenarios, {
   },
 });
 
+/** Sets a select in the inspector the way choosing an entry does. */
+const choose = (option, value) => q(`const sel = [...document.querySelectorAll('.inspector select')].find((s) => [...s.options].some((o) => o.value === ${JSON.stringify(option)}));
+  sel.closest('details').open = true; sel.value = ${JSON.stringify(value)}; sel.dispatchEvent(new Event('change')); await sleep(60);`);
+const fieldAt = (k) => q(`const el = document.querySelector('.inspector [data-k="${k}"]'); el.closest('details').open = true; el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2];`);
+async function typeIn(k, text) {
+  await click(...(await fieldAt(k)), '', 3);
+  await app.type(text);
+  await key('Enter');
+  await key('Escape');
+}
+const prop = (track, start, name) => q(`return K.store.seq.clips.find((c) => c.track === '${track}' && c.start === ${start}).${name};`);
+
+Object.assign(scenarios, {
+  /** Blend modes, keying, masks and adjustment layers, set through the inspector and read back from the picture. */
+  async effects() {
+    await reset(['num1080.mp4', 'alpha.png']);
+    await q("Q.put('v1', 'num1080.mp4', 0, 200); Q.put('v2', 'num1080.mp4', 0, 200, { offset: 300 }); K.player.seek(20);");
+    const below = await q("K.store.edit((s) => { s.tracks[1].muted = true; }); const p = await Q.pixel(20, 0.5, 0.5); K.store.undo(); return p;");
+    const above = await q('return await Q.pixel(20, 0.5, 0.5);');
+    await press(50, 'v2');
+    await choose('multiply', 'multiply');
+    const multiplied = await q('return await Q.pixel(20, 0.5, 0.5);');
+    const want = below.slice(0, 3).map((v, i) => Math.round((v * above[i]) / 255));
+    check('choosing Multiply in the inspector multiplies the clip with the track below', await prop('v2', 0, 'blend') === 'multiply' && multiplied.slice(0, 3).every((v, i) => Math.abs(v - want[i]) <= 6), `${multiplied} want ${want} (below ${below}, above ${above})`);
+    await key('Ctrl+KeyZ');
+    const back = await q('return await Q.pixel(20, 0.5, 0.5);');
+    check('Ctrl+Z puts the blend mode back', await prop('v2', 0, 'blend') === 'normal' && same(back, above), back);
+  },
+});
+
 const wanted = process.argv.slice(2);
 for (const [name, run] of Object.entries(scenarios)) {
   if (wanted.length && !wanted.includes(name)) continue;

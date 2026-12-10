@@ -1,6 +1,6 @@
 import type { VideoSample } from 'mediabunny';
 import { Lut, luts } from './luts';
-import { Clip, Layer, Sequence, Title, valueAt, videoAt } from './model';
+import { BLEND_MODES, Clip, Layer, Sequence, Title, valueAt, videoAt, visibleClips } from './model';
 
 export type Drawable = VideoSample | ImageBitmap;
 export type Source = (clip: Clip) => Drawable | null;
@@ -79,6 +79,39 @@ in vec2 vUv;
 out vec4 color;
 void main() {
   color = mix(texture(uTex, vUv), texture(uTexB, vUv), uMix);
+}`;
+
+// Combines a layer with the picture under it. Both are premultiplied; the modes work on straight colour.
+const BLEND = `#version 300 es
+precision highp float;
+uniform sampler2D uTex;
+uniform sampler2D uTexB;
+uniform int uMode;
+in vec2 vUv;
+out vec4 color;
+vec3 hard(vec3 b, vec3 s) {
+  return mix(2.0 * b * s, 1.0 - 2.0 * (1.0 - b) * (1.0 - s), step(0.5, s));
+}
+vec3 blend(vec3 b, vec3 s) {
+  if (uMode == 1) return min(b, s);
+  if (uMode == 2) return b * s;
+  if (uMode == 3) return max(b, s);
+  if (uMode == 4) return b + s - b * s;
+  if (uMode == 5) return min(b + s, 1.0);
+  if (uMode == 6) return hard(s, b);
+  if (uMode == 7) {
+    vec3 d = mix(((16.0 * b - 12.0) * b + 4.0) * b, sqrt(b), step(0.25, b));
+    return mix(b - (1.0 - 2.0 * s) * b * (1.0 - b), b + (2.0 * s - 1.0) * (d - b), step(0.5, s));
+  }
+  if (uMode == 8) return hard(b, s);
+  return abs(b - s);
+}
+void main() {
+  vec4 under = texture(uTex, vUv);
+  vec4 over = texture(uTexB, vUv);
+  vec3 b = under.a > 0.0 ? under.rgb / under.a : vec3(0.0);
+  vec3 s = over.a > 0.0 ? over.rgb / over.a : vec3(0.0);
+  color = vec4(over.rgb * (1.0 - under.a) + under.rgb * (1.0 - over.a) + over.a * under.a * blend(b, s), over.a + under.a * (1.0 - over.a));
 }`;
 
 const IDENTITY = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
@@ -171,6 +204,7 @@ export class Renderer {
   private clip: Program;
   private blur: Program;
   private mix: Program;
+  private blend: Program;
   private pictures = new Map<string, Picture>();
   private targets = new Map<string, Target>();
   private lutTextures = new Map<string, { lut: Lut; tex: WebGLTexture }>();
@@ -184,6 +218,7 @@ export class Renderer {
     this.clip = this.program(CLIP);
     this.blur = this.program(BLUR);
     this.mix = this.program(MIX);
+    this.blend = this.program(BLEND);
     const quad = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, quad);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
@@ -320,7 +355,7 @@ export class Renderer {
     return pic;
   }
 
-  private pass(program: Program, target: Target | null, view: View | null, mat: Float32Array, texMat: Float32Array, rect: number[]): void {
+  private pass(program: Program, target: Target | null, view: View | null, mat: Float32Array, texMat: Float32Array, rect: number[], over = true): void {
     const gl = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, target?.fb ?? null);
     if (view) {
@@ -328,7 +363,8 @@ export class Renderer {
       gl.viewport(0, 0, view.width, view.height);
       gl.enable(gl.SCISSOR_TEST);
       gl.scissor(Math.round(view.ox), Math.round(view.oy), Math.round(view.seq.width * view.k), Math.round(view.seq.height * view.k));
-      gl.enable(gl.BLEND);
+      if (over) gl.enable(gl.BLEND);
+      else gl.disable(gl.BLEND);
     } else {
       gl.viewport(0, 0, target!.w, target!.h);
       gl.disable(gl.SCISSOR_TEST);
@@ -439,14 +475,69 @@ export class Renderer {
     this.pass(p, target, view, mat, texMat, [cl, ct, cw, ch]);
   }
 
-  private clear(target: Target, view: View): Target {
+  private clear(target: Target, view: View, alpha = 0): Target {
     const gl = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.fb);
     gl.viewport(0, 0, view.width, view.height);
     gl.disable(gl.SCISSOR_TEST);
-    gl.clearColor(0, 0, 0, 0);
+    gl.clearColor(0, 0, 0, alpha);
     gl.clear(gl.COLOR_BUFFER_BIT);
     return target;
+  }
+
+  /** A copy of what has been drawn so far. */
+  private snapshot(from: Target, name: string): Target {
+    const gl = this.gl;
+    const copy = this.target(name, from.w, from.h);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, from.fb);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, copy.fb);
+    gl.blitFramebuffer(0, 0, from.w, from.h, 0, 0, from.w, from.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    return copy;
+  }
+
+  private bindPair(a: WebGLTexture, b: WebGLTexture | null): void {
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, b);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, a);
+  }
+
+  /** Draws every track, lowest first. A track that blends or reads the picture under it needs `dest`. */
+  private drawTracks(view: View, dest: Target | null): void {
+    const gl = this.gl;
+    const { seq, frame, width, height } = view;
+    for (const track of seq.tracks) {
+      if (track.kind !== 'video' || track.muted) continue;
+      const shown = videoAt(seq, track.id, frame);
+      if (!shown) continue;
+      const lead = shown.layers[shown.mix !== null && shown.mix >= 0.5 ? 1 : 0].clip;
+      const mode = dest ? BLEND_MODES.indexOf(lead.blend) : 0;
+      const out = mode > 0 ? this.clear(this.target('layer', width, height), view) : dest;
+      if (shown.mix === null) {
+        for (const layer of shown.layers) this.drawLayer(layer, view, out);
+      } else {
+        // A cross dissolve: both sides are drawn on their own, then blended onto the picture.
+        const a = this.clear(this.target('mixA', width, height), view);
+        this.drawLayer(shown.layers[0], view, a);
+        const b = this.clear(this.target('mixB', width, height), view);
+        this.drawLayer(shown.layers[1], view, b);
+        gl.useProgram(this.mix.id);
+        gl.uniform1f(this.mix.u.uMix, shown.mix);
+        this.bindPair(a.tex, b.tex);
+        this.pass(this.mix, out, view, FULL, IDENTITY, [0, 0, 1, 1]);
+        this.bindPair(a.tex, null);
+      }
+      if (mode > 0 && out && dest) {
+        const under = this.snapshot(dest, 'under');
+        gl.useProgram(this.blend.id);
+        gl.uniform1i(this.blend.u.uMode, mode);
+        this.bindPair(under.tex, out.tex);
+        this.pass(this.blend, dest, view, FULL, IDENTITY, [0, 0, 1, 1], false);
+        this.bindPair(under.tex, null);
+      }
+    }
   }
 
   draw(width: number, height: number, seq: Sequence, frame: number, source: Source): void {
@@ -460,29 +551,16 @@ export class Renderer {
     gl.clearColor(0, 0, 0, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
 
-    for (const track of seq.tracks) {
-      if (track.kind !== 'video' || track.muted) continue;
-      const shown = videoAt(seq, track.id, frame);
-      if (!shown) continue;
-      if (shown.mix === null) {
-        for (const layer of shown.layers) this.drawLayer(layer, view, null);
-        continue;
-      }
-      // A cross dissolve: both sides are drawn on their own, then blended onto the picture.
-      const a = this.clear(this.target('mixA', width, height), view);
-      this.drawLayer(shown.layers[0], view, a);
-      const b = this.clear(this.target('mixB', width, height), view);
-      this.drawLayer(shown.layers[1], view, b);
-      gl.useProgram(this.mix.id);
-      gl.uniform1f(this.mix.u.uMix, shown.mix);
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D, b.tex);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, a.tex);
-      this.pass(this.mix, null, view, FULL, IDENTITY, [0, 0, 1, 1]);
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D, null);
-      gl.activeTexture(gl.TEXTURE0);
+    // Blending needs the picture so far as a texture, so such a frame is put together off screen.
+    const offscreen = visibleClips(seq, frame).some((c) => c.blend !== 'normal');
+    const dest = offscreen ? this.clear(this.target('frame', width, height), view, 1) : null;
+    this.drawTracks(view, dest);
+    if (dest) {
+      gl.useProgram(this.blur.id);
+      gl.uniform1f(this.blur.u.uSigma, 0);
+      gl.uniform2f(this.blur.u.uDir, 0, 0);
+      gl.bindTexture(gl.TEXTURE_2D, dest.tex);
+      this.pass(this.blur, null, view, FULL, IDENTITY, [0, 0, 1, 1], false);
     }
 
     for (const [id, pic] of this.pictures) {
