@@ -75,6 +75,25 @@ Dev builds expose `window.kesit`; a release build does not, so the scripts canno
   takes about 8 to 11 ms now that the Inspector has many more controls, which may play a part.
 - All new scenarios passed in both runs.
 
+## Intermittent failures looked into (2026-12-10, after 0.4.0)
+
+- State carried from one run to the next. The page is not reloaded between runs, and the Inspector keeps the last
+  chosen keyframe interpolation and curve channel, the scopes their type and whether they are open. `check.mjs`
+  and an earlier `qa.mjs` run left them changed, which failed two keyframe checks and the waveform check. `Q.reset`
+  in `qa.mjs` now puts them back (the dev-only `window.kesit` exposes `inspector` for this).
+- Backward playback, picture against playhead. With the decoder slowed by 700 ms a pass, the picture was up to 37
+  frames from the playhead; without, within 5. `VideoReader.backward` is built to skip pictures when a pass is
+  slow, so one slow pass under load breaks a single reading. The check takes five readings and needs three within
+  12 frames. The app was not changed.
+- Backward playback, pictures a second: load-dependent. 4K measured 6.2, 5.9, 4.4, 4.8 and once 0.8 against a
+  threshold of 2; 1080p 16 to 24 against 12. Left as it is.
+- Mouse failures (a clip landing one track up, a ripple drag that did nothing, Ctrl+L): not seen again in fourteen
+  traced runs, so the cause is still unknown. `qa.mjs` now records recent mouse, key, focus and resize events
+  with the timeline's position (`window.__trace`) and prints the last 140 under any failed check. In the first
+  failure the drop had the right frame and the wrong track, which means the press and the release saw the
+  timeline canvas at different heights; look for that in the trace.
+- After these changes: two full runs back to back, 205 of 205 each.
+
 ## Not verified
 
 - A real drag from Explorer onto the window. The script's drag did not start a drop, and it was not pursued

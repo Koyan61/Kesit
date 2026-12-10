@@ -113,7 +113,7 @@ async function start(): Promise<void> {
   startAutosave();
   await restoreSession();
 
-  if (import.meta.env.DEV) Object.assign(window, { kesit: { store, player, media, luts, timeline, scopes, run, model, subs: { importText: importSrtText, exportText: srtText }, exportRoute, exportVideo, openProjectPath } });
+  if (import.meta.env.DEV) Object.assign(window, { kesit: { store, player, media, luts, timeline, inspector, scopes, run, model, subs: { importText: importSrtText, exportText: srtText }, exportRoute, exportVideo, openProjectPath } });
 }
 
 void start();
