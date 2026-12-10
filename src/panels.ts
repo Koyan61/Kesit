@@ -4,7 +4,7 @@ import { luts } from './luts';
 import { MediaItem, media } from './media';
 import {
   Align, BLEND_MODES, BlendMode, Clip, CurveChannel, CurvePoints, Ease, KeyProp, MaskShape, Wheel, flatCurves, Sequence, Transition, TransitionKind, clipById, fitToSource, formatTimecode, keyAt,
-  mediaFrames, removeKey, resetLook, seqEnd, setKey, setReverse, setSpeed, trackById, valueAt,
+  mediaFrames, removeKey, resetLook, seqEnd, setKey, setReverse, setSpeed, trackById, tracksOf, valueAt,
 } from './model';
 import { baseName } from './platform';
 import { player } from './player';
@@ -532,6 +532,23 @@ class Inspector {
           anim('gain', t('inspector.volume'), audio, { min: -60, max: 12, step: 0.5 }),
           num('fadeIn', t('inspector.fadeIn'), a0.fadeIn, audio, { min: 0 }, (c, v) => (c.fadeIn = Math.min(Math.round(v), c.len - c.fadeOut))),
           num('fadeOut', t('inspector.fadeOut'), a0.fadeOut, audio, { min: 0 }, (c, v) => (c.fadeOut = Math.min(Math.round(v), c.len - c.fadeIn)))),
+        section('eq', 'eq', t('inspector.eq'),
+          slide('eqLow', t('eq.low'), a0.eqLow, audio, { min: -24, max: 24, step: 0.5 }, (c, v) => (c.eqLow = v)),
+          slide('eqMid', t('eq.mid'), a0.eqMid, audio, { min: -24, max: 24, step: 0.5 }, (c, v) => (c.eqMid = v)),
+          slide('eqMidFreq', t('eq.midFreq'), a0.eqMidFreq, audio, { min: 200, max: 5000, step: 10 }, (c, v) => (c.eqMidFreq = v)),
+          slide('eqHigh', t('eq.high'), a0.eqHigh, audio, { min: -24, max: 24, step: 0.5 }, (c, v) => (c.eqHigh = v))),
+        section('comp', 'comp', t('inspector.comp'),
+          tick('comp', t('comp.on'), a0.comp, audio, (c, v) => (c.comp = v)),
+          slide('compThreshold', t('comp.threshold'), a0.compThreshold, audio, { min: -60, max: 0 }, (c, v) => (c.compThreshold = v)),
+          slide('compRatio', t('comp.ratio'), a0.compRatio, audio, { min: 1, max: 20, step: 0.5 }, (c, v) => (c.compRatio = v)),
+          slide('compMakeup', t('comp.makeup'), a0.compMakeup, audio, { min: 0, max: 24, step: 0.5 }, (c, v) => (c.compMakeup = v))),
+        section('duck', 'duck', t('inspector.duck'),
+          field(t('duck.track'), select(seq.tracks.some((x) => x.id === a0.duckTrack) ? a0.duckTrack : '', [
+            ['', t('duck.none')],
+            ...tracksOf(seq, 'audio').map((x, i) => [x.id, `A${i + 1}`] as [string, string]).filter(([id]) => audio.every((c) => c.track !== id)),
+          ], (v) => this.commit(each(audio, (c) => (c.duckTrack = v))))),
+          slide('duckAmount', t('duck.amount'), a0.duckAmount, audio, { min: 0, max: 36 }, (c, v) => (c.duckAmount = v)),
+          num('duckFade', t('duck.fade'), a0.duckFade, audio, { min: 1, max: 120 }, (c, v) => (c.duckFade = Math.round(v)))),
         transitions('atrans', audio, ['crossfade']));
     }
 

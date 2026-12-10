@@ -38,6 +38,14 @@ function makeMedia() {
     execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `color=c=0x10c020:s=${W}x${H}:r=30:d=2,${boxes}`, '-f', 'lavfi', '-i', 'sine=f=600:r=48000:d=2',
       ...encode, `${MEDIA}/green.mp4`], { timeout: 120_000 });
   }
+  const sounds = {
+    // Three tones for the equaliser; speech that stops for two seconds for the ducking.
+    'tones.wav': "aevalsrc='0.1*sin(2*PI*100*t)+0.1*sin(2*PI*1000*t)+0.1*sin(2*PI*8000*t)':s=48000:d=4",
+    'speech.wav': "aevalsrc='0.5*sin(2*PI*300*t)*(lt(t,1)+gte(t,3))':s=48000:d=4",
+  };
+  for (const [name, source] of Object.entries(sounds)) {
+    if (!existsSync(`${MEDIA}/${name}`)) execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', source, '-ac', '2', `${MEDIA}/${name}`], { timeout: 120_000 });
+  }
   if (!existsSync(`${MEDIA}/uhd.mp4`)) {
     execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=3840x2160:r=30:d=2', '-f', 'lavfi', '-i', 'sine=f=600:r=48000:d=2',
       ...encode, `${MEDIA}/uhd.mp4`], { timeout: 180_000 });
@@ -976,6 +984,51 @@ scenarios.subs = async () => {
   const hidden = `${OUT}/subs-none.mp4`;
   await ev(`const seq = structuredClone(kesit.store.seq); return await kesit.exportVideo(seq, { path: ${JSON.stringify(hidden)}, width: ${W}, height: ${H}, bitrate: 20e6, codec: 'avc', from: 0, to: 60, subtitles: 'none' }, () => {}, () => false);`);
   check('subs: left out, there is no text and no side file', white(exportFrame(hidden, 30)).n === 0 && !existsSync(`${OUT}/subs-none.srt`));
+};
+
+/** Equaliser, compressor and ducking, measured in the exported sound. */
+scenarios.sound = async () => {
+  const files = { 'red.mp4': `${MEDIA}/red.mp4`, 'blue.mp4': `${MEDIA}/blue.mp4`, 'tones.wav': `${MEDIA}/tones.wav`, 'speech.wav': `${MEDIA}/speech.wav` };
+  const r = await scenario('sound', `
+    const t = __t;
+    for (let i = 0; i < 100 && !kesit.media.list().every((m) => !m.ref.hasAudio || m.peaks); i++) await new Promise((r) => setTimeout(r, 100));
+    t.put(t.clip('v1', 'red.mp4', 0, 30),
+          t.clip('a1', 'tones.wav', 0, 60), t.clip('a1', 'tones.wav', 60, 60, { eqLow: 12, eqMid: -12, eqHigh: 6 }),
+          t.clip('a1', 'red.mp4', 150, 120, { duckTrack: 'a2', duckAmount: 12, duckFade: 6 }), t.clip('a2', 'speech.wav', 165, 120),
+          t.clip('a1', 'blue.mp4', 300, 60), t.clip('a1', 'blue.mp4', 360, 60, { comp: true, compThreshold: -30, compRatio: 4 }),
+          t.clip('a1', 'blue.mp4', 420, 60, { comp: true, compThreshold: -30, compRatio: 4, gain: -12 }),
+          t.clip('a1', 'blue.mp4', 480, 60, { comp: true, compThreshold: 0, compRatio: 4, compMakeup: 6 }));
+  `, [5], { files });
+  const a = r.audio();
+  const lvl = (f, t) => tone(a, f, t - 0.2, t + 0.2);
+  const gain = (f, t, ref) => 20 * Math.log10(lvl(f, t) / lvl(f, ref));
+  // What the same three filters do to each tone, asked of the browser's own filter.
+  const want = await ev(`
+    const ctx = new OfflineAudioContext(1, 1, 48000);
+    const hz = new Float32Array([100, 1000, 8000]), total = [0, 0, 0];
+    for (const [type, frequency, db] of [['lowshelf', 150, 12], ['peaking', 1000, -12], ['highshelf', 6000, 6]]) {
+      const f = ctx.createBiquadFilter(); f.type = type; f.frequency.value = frequency; f.gain.value = db; f.Q.value = 1;
+      const mag = new Float32Array(3), phase = new Float32Array(3);
+      f.getFrequencyResponse(hz, mag, phase);
+      mag.forEach((m, i) => (total[i] += 20 * Math.log10(m)));
+    }
+    return total;
+  `);
+  const eq = [gain(100, 3, 1), gain(1000, 3, 1), gain(8000, 3, 1)];
+  check('sound: the equaliser lifts the lows, cuts the middle band and lifts the highs', eq.every((g, i) => Math.abs(g - want[i]) < 1) && eq[0] > 8 && Math.abs(eq[1] + 12) < 1.5 && eq[2] > 3.5, `${eq.map((g) => g.toFixed(1))} dB, want ${want.map((g) => g.toFixed(1))}`);
+  check('sound: no click where the equalised clip starts and ends', rms(a, 1.9, 1.99) < 0.2 && rms(a, 4.05, 4.2) < 0.003, `${db(rms(a, 4.05, 4.2))} dB after it`);
+  const music = (t) => 20 * Math.log10(lvl(1000, t) / lvl(1000, 5.2));
+  check('sound: music is 12 dB down while the speech sounds', Math.abs(music(6.0) + 12) < 1, `${music(6.0).toFixed(1)} dB at 6 s`);
+  check('sound: it comes back in the pause and goes down again for the next words', Math.abs(music(7.6)) < 1 && Math.abs(music(8.75) + 12) < 1.5, `${music(7.6).toFixed(1)} dB at 7.6 s, ${music(8.75).toFixed(1)} dB at 8.75 s`);
+  const edge = 20 * Math.log10(tone(a, 1000, 5.38, 5.42) / lvl(1000, 5.2));
+  check('sound: the fade down is finished when the speech starts', edge < -3 && edge > -9.5 && Math.abs(20 * Math.log10(tone(a, 1000, 5.52, 5.6) / lvl(1000, 5.2)) + 12) < 1.5, `${edge.toFixed(1)} dB half way through the fade`);
+  const comp = [gain(300, 12.5, 10.5), gain(300, 14.5, 10.5), gain(300, 16.5, 10.5)];
+  // The tone's own level as the app measured it decides how far it is over the threshold.
+  const peak = await ev(`const p = kesit.media.list().find((m) => m.ref.name === 'blue.mp4').peaks; return Math.max(...p.slice(10, 60));`);
+  const over = 20 * Math.log10(peak) + 30;
+  check('sound: the compressor turns a loud tone down by its ratio', over > 6 && Math.abs(comp[0] + over * 0.75) < 1, `${comp[0].toFixed(1)} dB, want ${(-over * 0.75).toFixed(1)} (${over.toFixed(1)} dB over the threshold at 4:1)`);
+  check('sound: a tone at the threshold passes untouched', Math.abs(comp[1] + 12) < 1.2, `${comp[1].toFixed(1)} dB for a clip at -12 dB`);
+  check('sound: make-up gain is added after it', Math.abs(comp[2] - 6) < 1, `${comp[2].toFixed(1)} dB`);
 };
 
 const wanted = process.argv.slice(2);

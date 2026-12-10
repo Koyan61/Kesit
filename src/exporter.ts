@@ -2,7 +2,8 @@ import {
   AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output, StreamTarget, canEncodeAudio, canEncodeVideo,
 } from 'mediabunny';
 import type { VideoSample } from 'mediabunny';
-import { playClip } from './audio';
+import { hasEq, playClip } from './audio';
+import { measuredMedia } from './dynamics';
 import { luts } from './luts';
 import { FrameSource, media } from './media';
 import { Sequence, mediaFrames, seqEnd, sourceAt, stepOf, subtitles, trackById, visibleClips } from './model';
@@ -65,6 +66,7 @@ const AUDIO_RATE = 48000;
 // The Windows AAC encoder tops out at 192 kbit/s.
 const AUDIO_BITRATE = 192_000;
 const AUDIO_CHUNK = 10;
+const EQ_LEAD = 0.25;
 const EPS = 0.001;
 
 /** Fetches the frames of one clip: a running decode when it plays forward, single lookups otherwise. */
@@ -115,15 +117,22 @@ class FrameCursor {
 }
 
 async function renderAudio(seq: Sequence, from: number, to: number): Promise<AudioBuffer> {
+  // An equaliser needs a moment of sound before the chunk to settle, or each chunk would start with a click.
+  const lead = seq.clips.some(hasEq) ? Math.min(from, EQ_LEAD) : 0;
+  const skip = Math.round(lead * AUDIO_RATE);
   const length = Math.max(1, Math.round((to - from) * AUDIO_RATE));
-  const ctx = new OfflineAudioContext(2, length, AUDIO_RATE);
+  const ctx = new OfflineAudioContext(2, length + skip, AUDIO_RATE);
   for (const clip of seq.clips) {
     const track = trackById(seq, clip.track);
     const sink = media.get(clip.media)?.aSink;
     if (!track || track.kind !== 'audio' || track.muted || !sink) continue;
-    await playClip({ ctx, seq, clip, sink, from, to, at: (time) => time - from, alive: () => true });
+    await playClip({ ctx, seq, clip, sink, from: from - lead, to, at: (time) => time - from + lead, alive: () => true });
   }
-  return await ctx.startRendering();
+  const mixed = await ctx.startRendering();
+  if (!skip) return mixed;
+  const out = new AudioBuffer({ numberOfChannels: 2, length, sampleRate: AUDIO_RATE });
+  for (let ch = 0; ch < 2; ch++) out.getChannelData(ch).set(mixed.getChannelData(ch).subarray(skip, skip + length));
+  return out;
 }
 
 /** Renders the sequence to an MP4 file. */
@@ -151,6 +160,7 @@ export async function exportVideo(
   const output = new Output({ format: new Mp4OutputFormat({ fastStart: file ? false : 'in-memory' }), target });
 
   await Promise.all(seq.clips.map((c) => luts.load(c.lut)));
+  await measuredMedia(seq);
   const canvas = new OffscreenCanvas(opts.width, opts.height);
   const renderer = new Renderer(canvas, true);
   const videoSource = new CanvasSource(canvas, {

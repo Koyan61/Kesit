@@ -96,6 +96,21 @@ export interface Clip {
   keepPitch: boolean;
   fadeIn: number;
   fadeOut: number;
+  /** Equaliser: gain in dB for the lows, a band around `eqMidFreq` Hz, and the highs. */
+  eqLow: number;
+  eqMid: number;
+  eqMidFreq: number;
+  eqHigh: number;
+  /** Compressor: turns down what is louder than the threshold (dB) by the ratio, then adds the make-up gain (dB). */
+  comp: boolean;
+  compThreshold: number;
+  compRatio: number;
+  compMakeup: number;
+  /** Ducking: while the clips on this track sound, this clip is turned down by `duckAmount` dB. */
+  duckTrack: string;
+  duckAmount: number;
+  /** Frames the volume takes to go down and to come back. */
+  duckFade: number;
   transIn: Transition | null;
   transOut: Transition | null;
   /** Stops. */
@@ -214,6 +229,8 @@ export const dbToGain = (db: number) => (db <= -60 ? 0 : Math.pow(10, db / 20));
 const CLIP_LOOK = {
   scale: 100, x: 0, y: 0, rotation: 0, opacity: 100, blend: 'normal' as BlendMode, gain: 0,
   speed: 100, reverse: false, freeze: false, fadeIn: 0, fadeOut: 0,
+  eqLow: 0, eqMid: 0, eqMidFreq: 1000, eqHigh: 0, comp: false, compThreshold: -24, compRatio: 4, compMakeup: 0,
+  duckTrack: '', duckAmount: 12, duckFade: 10,
   exposure: 0, contrast: 0, saturation: 100, temperature: 0, lut: '',
   cropL: 0, cropT: 0, cropR: 0, cropB: 0, blur: 0,
   key: false, keyColor: '#00ff00', keyTolerance: 30, keySoftness: 10, keySpill: 50,
@@ -233,7 +250,8 @@ export function makeClip(core: ClipCore): Clip {
 
 export const cloneClip = (c: Clip, patch: Partial<Clip> = {}): Clip => ({ ...structuredClone(c), ...patch });
 
-const NOT_LOOK = ['speed', 'reverse', 'freeze', 'gain', 'fadeIn', 'fadeOut'];
+const NOT_LOOK = ['speed', 'reverse', 'freeze', 'gain', 'fadeIn', 'fadeOut', 'eqLow', 'eqMid', 'eqMidFreq', 'eqHigh', 'comp', 'compThreshold',
+  'compRatio', 'compMakeup', 'duckTrack', 'duckAmount', 'duckFade'];
 
 /** Gives a clip the picture settings of another one: place, colour, key, mask and the rest. */
 export function copyLook(from: Clip, to: Clip): void {

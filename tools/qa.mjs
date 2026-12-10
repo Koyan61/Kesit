@@ -1111,6 +1111,31 @@ Object.assign(scenarios, {
   },
 });
 
+Object.assign(scenarios, {
+  /** Equaliser, compressor and ducking set in the inspector by typing and clicking. */
+  async sound() {
+    await reset(['num1080.mp4', 'mono.wav']);
+    await q("Q.put('a1', 'num1080.mp4', 0, 200); Q.put('a2', 'mono.wav', 50, 100); K.player.seek(10);");
+    await press(20, 'a1');
+    await typeIn('eqLow', '6');
+    await typeIn('eqMidFreq', '2500');
+    await clickOn('.inspector [data-k="comp"]');
+    await typeIn('compThreshold', '-30');
+    await choose('a2', 'a2');
+    await typeIn('duckAmount', '18');
+    const c = await q("const c = K.store.seq.clips.find((x) => x.track === 'a1'); return [c.eqLow, c.eqMidFreq, c.comp, c.compThreshold, c.duckTrack, c.duckAmount];");
+    check('typing and clicking in the sound sections writes to the clip', same(c, [6, 2500, true, -30, 'a2', 18]), c);
+    const own = await q("const sel = [...document.querySelectorAll('.inspector select')].find((s) => [...s.options].some((o) => o.value === 'a2')); return [...sel.options].map((o) => o.textContent);");
+    check('a clip cannot duck under its own track', same(own, ['Nothing', 'A2']), own);
+    const steps = await q('return K.store.undoStack.length;');
+    for (let i = 0; i < 6; i++) await key('Ctrl+KeyZ');
+    const back = await q("const c = K.store.seq.clips.find((x) => x.track === 'a1'); return [c.eqLow, c.eqMidFreq, c.comp, c.compThreshold, c.duckTrack, c.duckAmount];");
+    check('each of the six changes is one undo step', same(back, [0, 1000, false, -24, '', 12]), `${back} from ${steps} steps`);
+    await press(60, 'a2');
+    check('a video-less sound clip shows the same sections', await q("return ['eqLow', 'comp', 'duckAmount'].every((k) => !!document.querySelector('.inspector [data-k=\"' + k + '\"]'));"));
+  },
+});
+
 const wanted = process.argv.slice(2);
 for (const [name, run] of Object.entries(scenarios)) {
   if (wanted.length && !wanted.includes(name)) continue;

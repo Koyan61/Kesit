@@ -1,5 +1,6 @@
 import type { SoundSource } from './media';
 import { Clip, Sequence, audioRange, envelope, stepOf } from './model';
+import { compressCurve, duckCurve } from './dynamics';
 import { stretch } from './stretch';
 
 const CURVE_RATE = 100;
@@ -7,6 +8,10 @@ const REVERSE_WINDOW = 1;
 /** Seconds of source that are pitch-corrected in one piece. */
 const STRETCH_SECONDS = 5;
 const STRETCH_KEEP = 24;
+export const EQ_LOW_HZ = 150;
+export const EQ_HIGH_HZ = 6000;
+
+export const hasEq = (c: Clip) => c.eqLow !== 0 || c.eqMid !== 0 || c.eqHigh !== 0;
 
 export interface AudioJob {
   ctx: BaseAudioContext;
@@ -95,14 +100,30 @@ export async function playClip(job: AudioJob): Promise<void> {
   // The volume curve runs in playback order: from b down to a when the timeline plays backward.
   const gain = ctx.createGain();
   const level = envelope(seq, clip);
+  const squeeze = compressCurve(seq, clip);
+  const duck = duckCurve(seq, clip);
   const points = Math.max(2, Math.ceil((b - a) * CURVE_RATE) + 1);
   const curve = new Float32Array(points);
   for (let i = 0; i < points; i++) {
     const p = i / (points - 1);
-    curve[i] = level((shuttle > 0 ? a + (b - a) * p : b - (b - a) * p) * fps);
+    const frame = (shuttle > 0 ? a + (b - a) * p : b - (b - a) * p) * fps;
+    curve[i] = level(frame) * (squeeze?.(frame) ?? 1) * (duck?.(frame) ?? 1);
   }
   gain.gain.setValueCurveAtTime(curve, Math.max(at(shuttle > 0 ? a : b), ctx.currentTime), (b - a) / Math.abs(shuttle));
-  gain.connect(ctx.destination);
+  // Equaliser: a shelf for the lows, a band in the middle, a shelf for the highs.
+  let out: AudioNode = gain;
+  const bands: [BiquadFilterType, number, number][] = [['lowshelf', EQ_LOW_HZ, clip.eqLow], ['peaking', clip.eqMidFreq, clip.eqMid], ['highshelf', EQ_HIGH_HZ, clip.eqHigh]];
+  for (const [type, frequency, db] of bands) {
+    if (db === 0) continue;
+    const filter = ctx.createBiquadFilter();
+    filter.type = type;
+    filter.frequency.value = frequency;
+    filter.gain.value = db;
+    filter.Q.value = 1;
+    out.connect(filter);
+    out = filter;
+  }
+  out.connect(ctx.destination);
 
   const speed = Math.abs(step);
   const keepPitch = clip.keepPitch && speed !== 1;

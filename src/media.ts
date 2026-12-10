@@ -59,6 +59,8 @@ export interface MediaItem {
   thumb?: HTMLCanvasElement;
   /** Peak level per 1/PEAKS_PER_SEC second, 0..1. */
   peaks?: Float32Array;
+  /** Settles when the peaks are complete. */
+  measured?: Promise<void>;
   disposed?: boolean;
 }
 
@@ -179,7 +181,7 @@ class MediaLibrary {
       }
       item.status = 'ready';
       void this.makeThumb(item);
-      void this.makePeaks(item);
+      item.measured = this.makePeaks(item);
     } catch (e) {
       item.status = 'error';
       item.error = e instanceof Error ? e.message : String(e);
