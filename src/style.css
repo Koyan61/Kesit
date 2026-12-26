@@ -546,8 +546,10 @@ select:focus-visible,
   flex: none;
   align-items: center;
   gap: 10px;
-  height: 38px;
-  padding: 0 8px;
+  flex-wrap: wrap;
+  row-gap: 2px;
+  min-height: 38px;
+  padding: 4px 8px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -574,12 +576,30 @@ select:focus-visible,
 
 .track-headers {
   flex: none;
-  width: 76px;
+  width: 176px;
   border-right: 1px solid var(--border);
   background: var(--panel);
 }
 
+/* As wide as the track headers; the bar moves the view along the timeline. */
+.timeline-scroll {
+  flex: none;
+  height: 12px;
+  margin-left: 176px;
+  overflow-x: scroll;
+  overflow-y: hidden;
+  background: var(--panel);
+}
+
+.timeline-scroll > div {
+  height: 1px;
+}
+
 .ruler-corner {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  background: var(--panel);
   height: 26px;
   border-bottom: 1px solid var(--border);
 }
@@ -587,9 +607,40 @@ select:focus-visible,
 .track-header {
   display: flex;
   align-items: center;
-  justify-content: center;
-  height: 54px;
+  gap: 1px;
+  padding: 0 4px;
+  overflow: hidden;
   border-bottom: 1px solid var(--border);
+}
+
+.track-header .btn {
+  height: 24px;
+  padding: 0 4px;
+}
+
+.track-header.thin .btn {
+  height: 18px;
+}
+
+.track-header .name {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+}
+
+.track-header .name span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The narrow header shows only the icons; the names are in the tooltip and in the menu of the track. */
+.track-header .small span {
+  display: none;
+}
+
+.track-header .small:not(.active) {
+  color: var(--muted);
 }
 
 .track-header.off .btn {
@@ -606,7 +657,9 @@ select:focus-visible,
 .menu {
   position: fixed;
   z-index: 60;
+  overflow-y: auto;
   min-width: 230px;
+  max-height: calc(100vh - 8px);
   padding: 5px;
   border: 1px solid var(--border);
   border-radius: 8px;

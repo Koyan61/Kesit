@@ -1,14 +1,13 @@
 {
   "top.menu": "Menü",
   "top.untitled": "Adsız",
-
   "cmd.file.new": "Yeni proje",
   "cmd.file.open": "Proje aç…",
   "cmd.file.save": "Kaydet",
   "cmd.file.saveAs": "Farklı kaydet…",
   "cmd.file.import": "İçe aktar",
   "cmd.file.importSequence": "Görüntü dizisi içe aktar…",
-  "cmd.file.export": "Dışa aktar",
+  "cmd.file.export": "Video yap",
   "cmd.app.projectSettings": "Proje ayarları",
   "cmd.app.settings": "Ayarlar",
   "cmd.app.about": "Hakkında",
@@ -82,7 +81,6 @@
   "cmd.marker.prev": "Önceki işaretçiye git",
   "cmd.marker.clear": "İşaretçiyi temizle",
   "cmd.marker.clearAll": "Tüm işaretçileri temizle",
-
   "group.file": "Dosya",
   "group.edit": "Düzenleme",
   "group.clip": "Klip",
@@ -90,11 +88,9 @@
   "group.view": "Görünüm",
   "group.playback": "Oynatma",
   "group.marks": "İşaretler",
-
   "bin.title": "Medya",
   "bin.empty": "Dosyaları buraya bırakın ya da İçe aktar'ı kullanın.",
   "bin.remove": "Projeden kaldır",
-
   "media.loading": "Okunuyor…",
   "media.converting": "Dönüştürülüyor… %{percent}",
   "media.offline": "Dosya bulunamadı",
@@ -103,12 +99,10 @@
   "media.fileType": "Medya dosyaları",
   "media.imageType": "Görüntüler",
   "media.sequenceDesktopOnly": "Görüntü dizileri için masaüstü uygulaması gerekir.",
-
   "preview.full": "Tam",
   "preview.quality": "Önizleme kalitesi",
   "preview.play": "Oynat",
   "preview.pause": "Duraklat",
-
   "inspector.title": "Denetçi",
   "inspector.sequence": "Sekans",
   "inspector.size": "Kare boyutu",
@@ -285,7 +279,6 @@
   "transition.dissolve": "Çapraz geçiş",
   "transition.dip": "Siyaha geçiş",
   "transition.crossfade": "Çapraz ses geçişi",
-
   "timeline.addVideo": "Video izi",
   "timeline.addAudio": "Ses izi",
   "track.show": "İzi göster",
@@ -293,7 +286,6 @@
   "track.mute": "İzi sustur",
   "track.unmute": "İzin sesini aç",
   "track.subs": "AY",
-
   "confirm.unsavedTitle": "Kaydedilmemiş değişiklikler",
   "confirm.unsaved": "Bu projede kaydedilmemiş değişiklikler var. Kaydedilsin mi?",
   "confirm.discard": "Kaydetme",
@@ -301,13 +293,11 @@
   "confirm.restore": "Önceki oturumdan bir otomatik kayıt bulundu. Geri yüklensin mi?",
   "confirm.restoreYes": "Geri yükle",
   "confirm.restoreNo": "Sil",
-
   "project.invalid": "Bu bir Kesit proje dosyası değil.",
   "project.fileType": "Kesit projesi",
   "project.saved": "Proje kaydedildi",
   "project.rateNote": "Kare hızını değiştirmek kliplerin zamanını değiştirmez.",
-
-  "export.title": "Videoyu dışa aktar",
+  "export.title": "Video oluştur",
   "export.empty": "Zaman çizelgesi boş.",
   "export.preset": "Hazır ayar",
   "export.preset.match": "Sekansla aynı",
@@ -337,11 +327,9 @@
   "export.done": "Dışa aktarma tamamlandı",
   "export.reveal": "Klasörde göster",
   "export.failed": "Dışa aktarma başarısız",
-
   "common.cancel": "İptal",
   "common.done": "Tamam",
   "common.apply": "Uygula",
-
   "settings.general": "Genel",
   "settings.language": "Dil",
   "settings.theme": "Tema",
@@ -358,11 +346,39 @@
   "settings.clashTitle": "Kısayol kullanımda",
   "settings.clash": "{key} zaten \"{command}\" için kullanılıyor. Buraya taşınsın mı?",
   "settings.reassign": "Taşı",
-
   "about.tagline": "Küçük ve hızlı bir video düzenleyici.",
   "about.madeBy": "Yapan: {name}",
   "about.ffmpeg": "FFmpeg",
   "about.ffmpegMissing": "Bulunamadı. ProRes, görüntü dizileri ve diğer biçimleri içe aktarmak için FFmpeg kurun.",
   "about.ffmpegBrowser": "Yalnızca masaüstü uygulamasında kullanılabilir.",
-  "about.credits": "Kullanılanlar"
+  "about.credits": "Kullanılanlar",
+  "cmd.clip.group": "Grupla",
+  "cmd.edit.closeGap": "Boşluğu kapat",
+  "cmd.view.tracksTaller": "İzleri büyüt",
+  "cmd.view.tracksShorter": "İzleri küçült",
+  "cmd.view.tracksFit": "İzleri sığdır",
+  "cmd.view.tracksCollapse": "Hepsini daralt",
+  "export.preset.shorts4k": "Shorts, Reels, TikTok 4K (2160×3840)",
+  "export.preset.shorts1080": "Shorts, Reels, TikTok (1080×1920)",
+  "export.lowBitrate": "Video {asked} yerine {got} Mbps çıktı. Sade görüntülerde bu normaldir; bulanık ya da kareli görünüyorsa daha düşük bir bit hızıyla yeniden yap.",
+  "gap.blocked": "Boşluk kapanmadı: {track} izinde iki klip üst üste binerdi. O ize dokunulmasın istiyorsan izi kilitle.",
+  "group.on": "{count} klip gruplandı: artık birlikte taşınır",
+  "group.off": "Grup çözüldü",
+  "group.needTwo": "Gruplamak için iki veya daha çok klip seç (Shift+tık)",
+  "track.collapse": "İzi daralt",
+  "track.expand": "İzi genişlet",
+  "track.collapseOthers": "Diğer izleri daralt",
+  "track.lock": "İzi kilitle",
+  "track.unlock": "İzin kilidini aç",
+  "track.isLocked": "{track} kilitli",
+  "track.solo": "Solo: yalnızca bu iz",
+  "track.soloOff": "Soloyu kapat",
+  "track.more": "Daha fazla",
+  "track.rename": "İzi yeniden adlandır",
+  "track.renameHint": "V1, A1 gibi adlara dönmek için boş bırak.",
+  "track.selectAll": "Üzerindeki tüm klipleri seç",
+  "track.moveUp": "Yukarı taşı",
+  "track.moveDown": "Aşağı taşı",
+  "track.delete": "İzi sil",
+  "track.deleted": "{track} silindi"
 }

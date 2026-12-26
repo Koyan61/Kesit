@@ -37,15 +37,28 @@ export interface ExportPreset {
 }
 
 export const EXPORT_PRESETS: ExportPreset[] = [
-  { id: 'youtube4k', width: 3840, height: 2160, mbps: [45, 68] },
+  { id: 'shorts4k', width: 2160, height: 3840, mbps: [45, 65] },
+  { id: 'shorts1080', width: 1080, height: 1920, mbps: [15, 25] },
+  { id: 'youtube4k', width: 3840, height: 2160, mbps: [45, 65] },
   { id: 'youtube1080', width: 1920, height: 1080, mbps: [12, 18] },
   { id: 'steam', width: 1920, height: 1080, mbps: [20, 30] },
 ];
 
+/**
+ * Hardware H.264 encoders can keep the bitrate in a field that starts again from zero at 2^26 bits a second, so a
+ * request above that comes out as a fraction of it. Anything higher is left to the software encoder.
+ */
+const HARDWARE_LIMIT = 67_000_000;
+const SUGGESTED_MAX_MBPS = 65;
+/** Below this share of the requested bitrate an export is worth a second look. */
+export const LOW_BITRATE_SHARE = 0.3;
+
+const encoderFor = (bitrate: number) => (bitrate > HARDWARE_LIMIT ? 'prefer-software' : 'prefer-hardware');
+
 /** A sensible bitrate for a frame size that no preset covers. */
 export function suggestMbps(width: number, height: number, fps: number): number {
   const base = (width * height) / (1920 * 1080) * 12;
-  return Math.max(2, Math.round(base * (fps > 30 ? 1.5 : 1)));
+  return Math.min(SUGGESTED_MAX_MBPS, Math.max(2, Math.round(base * (fps > 30 ? 1.5 : 1))));
 }
 
 export type ExportRoute = 'direct' | 'ffmpeg';
@@ -57,8 +70,8 @@ export type ExportStage = 'render' | 'convert';
  * into H.265. Null when neither works.
  */
 export async function exportRoute(codec: ExportCodec, width: number, height: number, bitrate: number): Promise<ExportRoute | null> {
-  if (await canEncodeVideo(codec, { width, height, bitrate })) return 'direct';
-  const viaFfmpeg = codec === 'hevc' && isTauri && (await canEncodeVideo('avc', { width, height, bitrate })) && !!(await ffmpegVersion());
+  if (await canEncodeVideo(codec, { width, height, bitrate, ...(codec === 'avc' ? { hardwareAcceleration: encoderFor(bitrate) } : {}) })) return 'direct';
+  const viaFfmpeg = codec === 'hevc' && isTauri && (await canEncodeVideo('avc', { width, height, bitrate, hardwareAcceleration: encoderFor(bitrate) })) && !!(await ffmpegVersion());
   return viaFfmpeg ? 'ffmpeg' : null;
 }
 
@@ -140,6 +153,7 @@ export async function exportVideo(
   opts: ExportOptions,
   onProgress: (done: number, stage: ExportStage) => void,
   cancelled: () => boolean,
+  onBitrate?: (bitsPerSecond: number) => void,
 ): Promise<ExportResult> {
   const { fps } = seq;
   const subtitleMode = opts.subtitles ?? 'burn';
@@ -150,9 +164,8 @@ export async function exportVideo(
 
   const route = await exportRoute(opts.codec, opts.width, opts.height, opts.bitrate);
   if (!route) throw new Error('no encoder');
-  // The H.264 that FFmpeg will re-encode gets twice the bitrate where the encoder allows it, to lose less.
-  const doubled = route === 'ffmpeg' && (await canEncodeVideo('avc', { width: opts.width, height: opts.height, bitrate: opts.bitrate * 2 }));
-  const firstPass = doubled ? opts.bitrate * 2 : opts.bitrate;
+  // The H.264 that FFmpeg will re-encode gets up to twice the bitrate, to lose less, as far as the hardware can go.
+  const firstPass = route === 'ffmpeg' ? Math.max(opts.bitrate, Math.min(opts.bitrate * 2, HARDWARE_LIMIT)) : opts.bitrate;
 
   const file = isTauri ? await openExportFile(opts.path) : null;
   const target = file ? new StreamTarget(file.stream, { chunked: true, chunkSize: 4 * 1024 * 1024 }) : new BufferTarget();
@@ -165,12 +178,15 @@ export async function exportVideo(
   }
   const canvas = new OffscreenCanvas(opts.width, opts.height);
   const renderer = new Renderer(canvas, true);
+  let videoBytes = 0;
+  const codec = route === 'ffmpeg' ? 'avc' : opts.codec;
   const videoSource = new CanvasSource(canvas, {
-    codec: route === 'ffmpeg' ? 'avc' : opts.codec,
+    codec,
     bitrate: firstPass,
     keyFrameInterval: 2,
     latencyMode: 'quality',
-    hardwareAcceleration: 'prefer-hardware',
+    hardwareAcceleration: codec === 'avc' ? encoderFor(firstPass) : 'prefer-hardware',
+    onEncodedPacket: (packet) => (videoBytes += packet.byteLength),
   });
   output.addVideoTrack(videoSource, { frameRate: fps });
 
@@ -235,6 +251,7 @@ export async function exportVideo(
     await closeCursors();
     await output.finalize();
     renderer.dispose();
+    onBitrate?.((videoBytes * 8 * fps) / total);
     if (subtitleMode === 'file') {
       // Times count from the first exported frame; subtitles outside the range are left out.
       const cues = subtitles(seq)

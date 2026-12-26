@@ -26,11 +26,13 @@ Dev builds expose `window.kesit`; a release build does not, so the scripts canno
   languages), `panels` (dialogs open once, shortcut settings, unsaved-changes prompt, title, transition, frame
   hold, typing in the inspector, keyframes, fade handle, track buttons), `effects` (blend mode, green
   screen, mask, adjustment layer), `grading` (typing, dragging the wheels and the curve, paste attributes, scopes),
-  `markers`, `subs`, `sound`, `nest` (these six since 0.4.0; 205 checks in all on 2026-12-10), `play` (real-time playback, sound while
+  `tracks` (since 0.5.0: gaps, locks, groups, track height, collapse, solo, names, the track menu, presets), `markers`, `subs`, `sound`, `nest` (these since 0.4.0; 205 checks in all on 2026-12-10), `play` (real-time playback, sound while
   shuttling recorded from the app's own audio output, pictures per second backward), `media` (every clip above).
 - `tools/check.mjs`: the renderer and exporter (328 checks on 2026-12-10): each effect's exported frame
   against the preview frame and against the value it should have, sound levels, old project files, H.265 and 4K.
   Since 0.4.0 also `blend`, `chroma`, `mask`, `adjust`, `grade`, `subs`, `sound` and `nest`.
+- `tools/qa-cli.mjs`: how the built program starts (12 checks): command-line export, exit codes, log, time cap, opening a
+  project from Windows, one window. It takes the path of a `kesit.exe`; a debug build works while `npx vite` is running.
 - `tools/qa-native.ps1`: PowerShell helpers for what only Windows shows: it fills in the system Open and Save
   dialogs through UI Automation, sends the window a close request, and can drag a file out of Explorer.
 
@@ -105,3 +107,11 @@ Dev builds expose `window.kesit`; a release build does not, so the scripts canno
   through `kesit.subs`); the equaliser, compressor and ducking in the live preview (they share the code path of
   the export, which is measured); the look of the wheels, curve and scopes beyond one screenshot.
 - The installer (`nsis` bundle).
+
+## Runs on 2026-12-27 (0.5.0, test build)
+
+- `qa.mjs`: every scenario passed, `tracks` included (37 checks), with the test window moved off the screen.
+- `check.mjs`: 328 of 328. With three copies and a 4K render running at once, two real-time playback checks failed;
+  run alone they passed.
+- `qa-cli.mjs`: passed. Six exports in a row, 4 to 9 seconds each, all ended with 0.
+- Double-click: through a temporary `.kesit` registration, four openings of two projects left one window on the last one.

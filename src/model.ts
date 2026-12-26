@@ -8,6 +8,14 @@ export interface Track {
   muted: boolean;
   /** A video track that holds subtitles. It stays above the other video tracks. */
   subs?: boolean;
+  /** Shown instead of V1, A1 and so on. */
+  name?: string;
+  /** Nothing on the track can be picked or changed, and edits on other tracks leave it alone. */
+  locked?: boolean;
+  /** While a track is solo, the other tracks of its kind are off. */
+  solo?: boolean;
+  /** Drawn as a thin row. */
+  collapsed?: boolean;
 }
 
 export type Ease = 'linear' | 'ease' | 'hold';
@@ -62,6 +70,8 @@ export interface Clip {
   /** Source frame shown on the first frame of the clip. */
   offset: number;
   link: string | null;
+  /** Clips with the same group are picked, moved and deleted together. */
+  group?: string | null;
   scale: number;
   x: number;
   y: number;
@@ -373,6 +383,11 @@ export const tracksOf = (s: Sequence, kind: TrackKind) => s.tracks.filter((t) =>
 
 export const trackById = (s: Sequence, id: string) => s.tracks.find((t) => t.id === id);
 
+export const isLocked = (s: Sequence, trackId: string) => !!trackById(s, trackId)?.locked;
+
+/** Whether a track adds nothing to the picture or the sound: switched off, or another track of its kind is solo. */
+export const isOff = (s: Sequence, track: Track) => track.muted || (!track.solo && s.tracks.some((t) => t.kind === track.kind && t.solo));
+
 export const clipById = (s: Sequence, id: string) => s.clips.find((c) => c.id === id);
 
 /** Number of source frames a clip of this media can use. */
@@ -574,7 +589,7 @@ export function videoAt(s: Sequence, trackId: string, frame: number): TrackFrame
 export function visibleClips(s: Sequence, frame: number): Clip[] {
   const out: Clip[] = [];
   for (const track of s.tracks) {
-    if (track.kind !== 'video' || track.muted) continue;
+    if (track.kind !== 'video' || isOff(s, track)) continue;
     for (const layer of videoAt(s, track.id, frame)?.layers ?? []) out.push(layer.clip);
   }
   return out;
@@ -652,7 +667,7 @@ export function soundingClips(s: Sequence, nests: Nests, depth = 0): Sounding[] 
   const out: Sounding[] = [];
   for (const clip of s.clips) {
     const track = trackById(s, clip.track);
-    if (!track || track.kind !== 'audio' || track.muted) continue;
+    if (!track || track.kind !== 'audio' || isOff(s, track)) continue;
     const inner = clip.nest ? nests[clip.nest] : undefined;
     if (!clip.nest) out.push({ seq: s, clip, scale: null });
     if (!inner || depth >= NEST_DEPTH) continue;
@@ -704,12 +719,24 @@ export function withLinked(s: Sequence, ids: Iterable<string>): Set<string> {
   const links = new Set<string>();
   for (const c of s.clips) if (out.has(c.id) && c.link) links.add(c.link);
   for (const c of s.clips) if (c.link && links.has(c.link)) out.add(c.id);
+  for (const c of s.clips) if (isLocked(s, c.track)) out.delete(c.id);
   return out;
+}
+
+/** The clips together with everything linked to them or in a group with them. */
+export function withGrouped(s: Sequence, ids: Iterable<string>): Set<string> {
+  let out = withLinked(s, ids);
+  for (;;) {
+    const groups = new Set(s.clips.filter((c) => c.group && out.has(c.id)).map((c) => c.group));
+    const next = withLinked(s, [...out, ...s.clips.filter((c) => c.group && groups.has(c.group)).map((c) => c.id)]);
+    if (next.size === out.size) return out;
+    out = next;
+  }
 }
 
 /** Clears [a, b) on a track, trimming or splitting whatever is in the way. */
 export function carve(s: Sequence, trackId: string, a: number, b: number, keep: Set<string>): void {
-  if (b <= a) return;
+  if (b <= a || isLocked(s, trackId)) return;
   for (const c of [...s.clips]) {
     if (c.track !== trackId || keep.has(c.id)) continue;
     const ce = clipEnd(c);
@@ -735,7 +762,7 @@ export function splitAt(s: Sequence, ids: Iterable<string>, frame: number): Clip
   const made: Clip[] = [];
   for (const id of ids) {
     const c = clipById(s, id);
-    if (!c || frame <= c.start || frame >= clipEnd(c)) continue;
+    if (!c || frame <= c.start || frame >= clipEnd(c) || isLocked(s, c.track)) continue;
     let link: string | null = null;
     if (c.link) {
       link = relink.get(c.link) ?? uid();
@@ -756,7 +783,7 @@ export function removeClips(s: Sequence, ids: Set<string>): void {
 
 /** Moves every clip that starts at or after the frame. */
 export function shiftFrom(s: Sequence, frame: number, delta: number, skip?: Set<string>): void {
-  for (const c of s.clips) if (c.start >= frame && !skip?.has(c.id)) c.start += delta;
+  for (const c of s.clips) if (c.start >= frame && !skip?.has(c.id) && !isLocked(s, c.track)) c.start += delta;
 }
 
 /**
@@ -767,6 +794,7 @@ export function rippleRoom(s: Sequence, ids: Set<string>, frame: number): { min:
   let min = -Infinity;
   let max = Infinity;
   for (const track of s.tracks) {
+    if (track.locked) continue;
     const on = s.clips.filter((c) => c.track === track.id);
     const staying = on.filter((c) => !ids.has(c.id) && c.start < frame);
     const moving = on.filter((c) => !ids.has(c.id) && c.start >= frame);
@@ -786,8 +814,24 @@ export function insertGap(s: Sequence, frame: number, len: number): void {
   shiftFrom(s, frame, len);
 }
 
-/** Removes the clips and closes each gap that no other clip overlaps. */
-export function rippleDelete(s: Sequence, ids: Set<string>): void {
+/**
+ * Moves everything after [a, b) up to a. Clips that reach into the range stay where they are, whole. Returns the
+ * track on which that would put two clips over each other, and changes nothing then.
+ */
+export function closeRange(s: Sequence, a: number, b: number): Track | null {
+  for (const track of s.tracks) {
+    if (track.locked) continue;
+    const on = s.clips.filter((c) => c.track === track.id);
+    const later = Math.min(...on.filter((c) => c.start >= b).map((c) => c.start));
+    const staying = Math.max(...on.filter((c) => c.start < b).map(clipEnd));
+    if (staying > later - (b - a)) return track;
+  }
+  shiftFrom(s, b, a - b);
+  return null;
+}
+
+/** Removes the clips and closes the gaps they leave. Returns the first track that kept a gap from closing. */
+export function rippleDelete(s: Sequence, ids: Set<string>): Track | null {
   const ranges = s.clips
     .filter((c) => ids.has(c.id))
     .map((c) => [c.start, clipEnd(c)] as [number, number])
@@ -799,17 +843,23 @@ export function rippleDelete(s: Sequence, ids: Set<string>): void {
     if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
     else merged.push([...r]);
   }
-  for (const [a, b] of merged.reverse()) {
-    const blocked = s.clips.some((c) => c.start < b && clipEnd(c) > a);
-    if (!blocked) shiftFrom(s, b, a - b);
-  }
+  let blocked: Track | null = null;
+  for (const [a, b] of merged.reverse()) blocked = closeRange(s, a, b) ?? blocked;
+  return blocked;
 }
 
-/** Removes [a, b) from every track and pulls later clips back. */
+/**
+ * Removes [a, b) from every track and pulls later clips back. A sound that runs on past both ends with nothing
+ * after it on its track stays whole: that is music or background, not part of what is cut.
+ */
 export function rippleRange(s: Sequence, a: number, b: number): void {
   if (b <= a) return;
   const none = new Set<string>();
-  for (const t of s.tracks) carve(s, t.id, a, b, none);
+  for (const t of s.tracks) {
+    const on = s.clips.filter((c) => c.track === t.id);
+    const bed = t.kind === 'audio' && on.some((c) => c.start < a && clipEnd(c) > b) && !on.some((c) => c.start >= b);
+    if (!bed) carve(s, t.id, a, b, none);
+  }
   shiftFrom(s, b, a - b);
 }
 
@@ -837,6 +887,19 @@ export function addTrack(s: Sequence, kind: TrackKind, subs = false): Track {
 export function removeTrack(s: Sequence, id: string): void {
   s.clips = s.clips.filter((c) => c.track !== id);
   s.tracks = s.tracks.filter((t) => t.id !== id);
+}
+
+/** Moves a track one place up or down among the tracks of its kind, as they are shown. */
+export function moveTrack(s: Sequence, id: string, up: boolean): void {
+  const track = trackById(s, id);
+  if (!track || track.subs) return;
+  // Video tracks are kept from the bottom up, audio tracks from the top down.
+  const step = (track.kind === 'video') === up ? 1 : -1;
+  const from = s.tracks.indexOf(track);
+  let to = from + step;
+  while (s.tracks[to] && s.tracks[to].kind !== track.kind) to += step;
+  if (!s.tracks[to] || s.tracks[to].subs) return;
+  [s.tracks[from], s.tracks[to]] = [s.tracks[to], s.tracks[from]];
 }
 
 export interface Placement {
@@ -868,7 +931,8 @@ export function placeMedia(s: Sequence, p: Placement): string[] {
       addTrack(s, kind);
       tracks = tracksOf(s, kind);
     }
-    const track = tracks[Math.max(0, index)];
+    // A locked track passes the clip on to the next open one.
+    const track = tracks.slice(Math.max(0, index)).find((t) => !t.locked && !t.subs) ?? addTrack(s, kind);
     const clip = makeClip({ track: track.id, media: media.id, start: frame, len, link });
     carve(s, track.id, frame, frame + len, new Set());
     s.clips.push(clip);
@@ -893,7 +957,7 @@ function placeAbove(s: Sequence, frame: number, what: Partial<Clip>): string {
   const len = Math.round(STILL_SECONDS * s.fps);
   const free = () => tracksOf(s, 'video').filter((t) => !t.subs);
   let lanes = free();
-  const busy = (t: Track) => s.clips.some((c) => c.track === t.id && c.start < frame + len && clipEnd(c) > frame);
+  const busy = (t: Track) => !!t.locked || s.clips.some((c) => c.track === t.id && c.start < frame + len && clipEnd(c) > frame);
   const index = lanes.reduce((top, t, i) => (busy(t) ? i + 1 : top), 0);
   if (index >= lanes.length) {
     addTrack(s, 'video');
@@ -913,7 +977,7 @@ export interface Subtitle {
 
 /** Puts a subtitle on the subtitle track, making that track when there is none. Returns the id of the new clip. */
 export function placeSubtitle(s: Sequence, sub: Subtitle): string {
-  const track = s.tracks.find((t) => t.subs) ?? addTrack(s, 'video', true);
+  const track = s.tracks.find((t) => t.subs && !t.locked) ?? addTrack(s, 'video', true);
   const title: Title = { ...defaultTitle(sub.text, s.height), size: Math.round(s.height / 20), outline: Math.max(1, Math.round(s.height / 270)), wrap: true };
   const clip = makeClip({ track: track.id, media: '', start: sub.start, len: Math.max(1, sub.len), title, y: Math.round(s.height * 0.38) });
   carve(s, track.id, clip.start, clipEnd(clip), new Set());

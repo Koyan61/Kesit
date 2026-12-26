@@ -1,14 +1,13 @@
 {
   "top.menu": "Menu",
   "top.untitled": "Untitled",
-
   "cmd.file.new": "New project",
   "cmd.file.open": "Open project…",
   "cmd.file.save": "Save",
   "cmd.file.saveAs": "Save as…",
   "cmd.file.import": "Import",
   "cmd.file.importSequence": "Import image sequence…",
-  "cmd.file.export": "Export",
+  "cmd.file.export": "Make video",
   "cmd.app.projectSettings": "Project settings",
   "cmd.app.settings": "Settings",
   "cmd.app.about": "About",
@@ -82,7 +81,6 @@
   "cmd.marker.prev": "Go to previous marker",
   "cmd.marker.clear": "Clear marker",
   "cmd.marker.clearAll": "Clear all markers",
-
   "group.file": "File",
   "group.edit": "Edit",
   "group.clip": "Clip",
@@ -90,11 +88,9 @@
   "group.view": "View",
   "group.playback": "Playback",
   "group.marks": "Marks",
-
   "bin.title": "Media",
   "bin.empty": "Drop files here, or use Import.",
   "bin.remove": "Remove from project",
-
   "media.loading": "Reading…",
   "media.converting": "Converting… {percent}%",
   "media.offline": "File not found",
@@ -103,12 +99,10 @@
   "media.fileType": "Media files",
   "media.imageType": "Images",
   "media.sequenceDesktopOnly": "Image sequences need the desktop app.",
-
   "preview.full": "Full",
   "preview.quality": "Preview quality",
   "preview.play": "Play",
   "preview.pause": "Pause",
-
   "inspector.title": "Inspector",
   "inspector.sequence": "Sequence",
   "inspector.size": "Frame size",
@@ -285,7 +279,6 @@
   "transition.dissolve": "Cross dissolve",
   "transition.dip": "Dip to black",
   "transition.crossfade": "Crossfade",
-
   "timeline.addVideo": "Video track",
   "timeline.addAudio": "Audio track",
   "track.show": "Show track",
@@ -293,7 +286,6 @@
   "track.mute": "Mute track",
   "track.unmute": "Unmute track",
   "track.subs": "CC",
-
   "confirm.unsavedTitle": "Unsaved changes",
   "confirm.unsaved": "This project has changes that are not saved. Save them?",
   "confirm.discard": "Don't save",
@@ -301,13 +293,11 @@
   "confirm.restore": "An autosave from an earlier session was found. Restore it?",
   "confirm.restoreYes": "Restore",
   "confirm.restoreNo": "Delete it",
-
   "project.invalid": "This is not a Kesit project file.",
   "project.fileType": "Kesit project",
   "project.saved": "Project saved",
   "project.rateNote": "Changing the frame rate keeps every clip at the same time.",
-
-  "export.title": "Export video",
+  "export.title": "Make a video",
   "export.empty": "The timeline is empty.",
   "export.preset": "Preset",
   "export.preset.match": "Match sequence",
@@ -337,11 +327,9 @@
   "export.done": "Export finished",
   "export.reveal": "Show in folder",
   "export.failed": "Export failed",
-
   "common.cancel": "Cancel",
   "common.done": "Done",
   "common.apply": "Apply",
-
   "settings.general": "General",
   "settings.language": "Language",
   "settings.theme": "Theme",
@@ -358,11 +346,39 @@
   "settings.clashTitle": "Shortcut in use",
   "settings.clash": "{key} is already used by \"{command}\". Move it here?",
   "settings.reassign": "Move",
-
   "about.tagline": "A small, fast video editor.",
   "about.madeBy": "Made by {name}",
   "about.ffmpeg": "FFmpeg",
   "about.ffmpegMissing": "Not found. Install FFmpeg to import ProRes, image sequences and other formats.",
   "about.ffmpegBrowser": "Only available in the desktop app.",
-  "about.credits": "Built with"
+  "about.credits": "Built with",
+  "cmd.clip.group": "Group",
+  "cmd.edit.closeGap": "Close the gap",
+  "cmd.view.tracksTaller": "Taller tracks",
+  "cmd.view.tracksShorter": "Shorter tracks",
+  "cmd.view.tracksFit": "Fit tracks",
+  "cmd.view.tracksCollapse": "Collapse all",
+  "export.preset.shorts4k": "Shorts, Reels, TikTok 4K (2160×3840)",
+  "export.preset.shorts1080": "Shorts, Reels, TikTok (1080×1920)",
+  "export.lowBitrate": "The video came out at {got} Mbps instead of {asked}. That is normal for simple pictures; if it looks blocky, make it again with a lower bitrate.",
+  "gap.blocked": "The gap stays open: on {track} two clips would overlap. Lock that track to leave it alone.",
+  "group.on": "{count} clips grouped: they now move together",
+  "group.off": "Group released",
+  "group.needTwo": "Select two or more clips to group them (Shift+click)",
+  "track.collapse": "Collapse track",
+  "track.expand": "Expand track",
+  "track.collapseOthers": "Collapse the other tracks",
+  "track.lock": "Lock track",
+  "track.unlock": "Unlock track",
+  "track.isLocked": "{track} is locked",
+  "track.solo": "Solo: only this track",
+  "track.soloOff": "Solo off",
+  "track.more": "More",
+  "track.rename": "Rename track",
+  "track.renameHint": "Leave it empty to go back to V1, A1 and so on.",
+  "track.selectAll": "Select every clip on it",
+  "track.moveUp": "Move up",
+  "track.moveDown": "Move down",
+  "track.delete": "Delete track",
+  "track.deleted": "{track} deleted"
 }

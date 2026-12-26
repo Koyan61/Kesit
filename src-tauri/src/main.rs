@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod launch;
+
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -9,9 +11,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tauri::ipc::{InvokeBody, Request};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindowBuilder};
+
+use launch::{Launch, LaunchState};
+
+const WINDOW_ATTEMPTS: u32 = 40;
 
 type Children = Arc<Mutex<HashMap<u32, Child>>>;
 
@@ -361,10 +368,73 @@ fn export_abort(state: State<'_, AppState>, id: u32) {
     }
 }
 
+/// Drops unfinished exports and stops every FFmpeg.
+fn clean_up(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    for (_, (file, part)) in state.exports.lock().unwrap().drain() {
+        drop(file);
+        let _ = fs::remove_file(part);
+    }
+    for (_, mut child) in state.children.lock().unwrap().drain() {
+        let _ = child.kill();
+    }
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    let (project, job) = match launch::parse(&args) {
+        Ok(Launch::Window(project)) => (project, None),
+        Ok(Launch::Export(job)) => (None, Some(job)),
+        Ok(Launch::Register) => std::process::exit(if launch::register(true) { 0 } else { launch::EXIT_FAILED }),
+        Err(message) => {
+            let _ = writeln!(std::io::stderr(), "{message}\n\n{}", launch::USAGE);
+            std::process::exit(launch::EXIT_USAGE);
+        }
+    };
+    let profile = launch::profile();
+    let mut held = None;
+    if job.is_none() {
+        held = launch::claim(&profile, project.as_deref());
+        if held.is_none() {
+            return;
+        }
+        // Copies with a profile of their own are for scripts and leave the file type alone.
+        if !cfg!(debug_assertions) && std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none() {
+            std::thread::spawn(|| launch::register(false));
+        }
+    }
+    let launch_state = LaunchState::new(project, job.clone()).unwrap_or_else(|message| {
+        let _ = writeln!(std::io::stderr(), "{message}");
+        std::process::exit(launch::EXIT_USAGE);
+    });
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
+        .manage(launch_state)
+        .setup(move |app| {
+            if let Some(job) = &job {
+                launch::watch_time(app.handle().clone(), job.minutes(), clean_up);
+            } else {
+                launch::watch_requests(app.handle().clone(), profile.clone());
+            }
+            let config = app.config().app.windows[0].clone();
+            // The web view of a copy that has just closed can hold the profile for a few seconds more.
+            for attempt in 1.. {
+                let mut window = WebviewWindowBuilder::from_config(app.handle(), &config)?;
+                if job.is_some() {
+                    window = window.visible(false).data_directory(profile.join("export"));
+                }
+                match window.build() {
+                    Ok(_) => break,
+                    Err(_) if attempt < WINDOW_ATTEMPTS => std::thread::sleep(Duration::from_millis(500)),
+                    Err(e) => {
+                        app.state::<LaunchState>().line(&format!("failed: {e}"));
+                        std::process::exit(launch::EXIT_FAILED);
+                    }
+                }
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             read_text,
             write_text,
@@ -380,14 +450,20 @@ fn main() {
             export_finish,
             export_convert,
             export_abort,
+            launch::take_project,
+            launch::export_job,
+            launch::job_log,
+            launch::job_exit,
         ])
         .build(tauri::generate_context!())
         .expect("Kesit could not start")
-        .run(|app, event| {
+        .run(move |app, event| {
+            let _ = &held;
             if let RunEvent::Exit = event {
-                let state = app.state::<AppState>();
-                for (_, mut child) in state.children.lock().unwrap().drain() {
-                    let _ = child.kill();
+                clean_up(app);
+                let state = app.state::<LaunchState>();
+                if state.job.is_some() {
+                    std::process::exit(state.code.load(Ordering::Relaxed));
                 }
             }
         });

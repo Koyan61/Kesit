@@ -1,6 +1,6 @@
 import {
-  Activity, Aperture, ArrowLeft, ArrowLeftRight, AudioLines, Bookmark, Captions, BetweenVerticalStart, Blend, Check, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsLeftRightEllipsis,
-  Clapperboard, ClipboardPaste, ClipboardPlus, Copy, Crop, Crosshair, Diamond, Download, Eye, EyeOff, FilePlus2, FileUp, Film, Focus, FoldHorizontal, FolderOpen,
+  Activity, Aperture, ArrowDown, ArrowUp, ArrowLeft, ArrowLeftRight, AudioLines, Bookmark, Captions, BetweenVerticalStart, Blend, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsLeftRightEllipsis,
+  Clapperboard, ClipboardPaste, FoldVertical, Headphones, ListCollapse, Lock, LockOpen, Pencil, UnfoldVertical, Ungroup, ClipboardPlus, Combine, Copy, Crop, Crosshair, Diamond, Ellipsis, Eye, EyeOff, FilePlus2, FileVideo2, FileUp, Film, Focus, FoldHorizontal, FolderOpen,
   FolderSearch, Gauge, Group, Image, Images, Import, Info, Keyboard, Languages, Layers, Link2, Magnet, Maximize2, Menu, MousePointer2,
   Move, Music, Paintbrush, Palette, Pause, Pipette, Play, Plus, Redo2, Rewind, RotateCcw, Save, SaveAll, Scissors, Settings, SkipBack,
   SkipForward, SlidersHorizontal, SlidersVertical, Snowflake, Spline, SquareDashed, SquareSplitHorizontal, StepBack, StepForward, Trash2, TrendingDown, TriangleAlert, Type,
@@ -10,7 +10,7 @@ import { curveValue } from './model';
 
 const ICONS = {
   menu: Menu, new: FilePlus2, open: FolderOpen, save: Save, saveAs: SaveAll, import: Import, sequence: Images,
-  export: Download, settings: Settings, undo: Undo2, redo: Redo2, play: Play, pause: Pause, toStart: SkipBack,
+  export: FileVideo2, settings: Settings, undo: Undo2, redo: Redo2, play: Play, pause: Pause, toStart: SkipBack,
   toEnd: SkipForward, stepBack: StepBack, stepForward: StepForward, select: MousePointer2, razor: Scissors,
   ripple: FoldHorizontal, slip: ArrowLeftRight, snap: Magnet, zoomIn: ZoomIn, zoomOut: ZoomOut, zoomFit: Maximize2,
   film: Film, music: Music, image: Image, eye: Eye, eyeOff: EyeOff, volume: Volume2, volumeOff: VolumeX, plus: Plus,
@@ -22,6 +22,8 @@ const ICONS = {
   transform: Move, lut: FileUp, roll: UnfoldHorizontal, insert: BetweenVerticalStart, pasteInsert: ClipboardPlus,
   chroma: Pipette, mask: SquareDashed, adjust: Layers, wheels: Aperture, curves: Spline, pick: Crosshair,
   vignette: Focus, scopes: Activity, pasteLook: Paintbrush, marker: Bookmark, subtitles: Captions, eq: SlidersVertical, comp: ChevronsDownUp, duck: TrendingDown, nest: Group, back: ArrowLeft,
+  up: ArrowUp, down: ArrowDown, expanded: ChevronDown, folded: ChevronRight, more: Ellipsis, rename: Pencil, lock: Lock, lockOpen: LockOpen,
+  solo: Headphones, taller: UnfoldVertical, shorter: FoldVertical, collapseAll: ListCollapse, group: Combine, ungroup: Ungroup,
 };
 
 export type IconName = keyof typeof ICONS;
@@ -95,9 +97,12 @@ export function showMenu(anchor: HTMLElement, items: (MenuItem | null)[]): void 
     }, icon(item.icon), h('span', { class: 'menu-label' }, item.label), item.hint ? h('kbd', null, item.hint) : null));
   }
   const rect = anchor.getBoundingClientRect();
-  menu.style.left = `${rect.left}px`;
-  menu.style.top = `${rect.bottom + 4}px`;
   document.body.append(menu);
+  // Below the button, or above it when there is no room, and never outside the window.
+  const below = rect.bottom + 4;
+  const top = below + menu.offsetHeight <= innerHeight ? below : rect.top - 4 - menu.offsetHeight;
+  menu.style.left = `${Math.max(4, Math.min(rect.left, innerWidth - menu.offsetWidth - 4))}px`;
+  menu.style.top = `${Math.max(4, Math.min(top, innerHeight - menu.offsetHeight - 4))}px`;
   const close = (e: Event) => {
     if (e instanceof KeyboardEvent && e.key !== 'Escape') return;
     if (e instanceof MouseEvent && menu.contains(e.target as Node)) return;
@@ -162,10 +167,12 @@ export async function confirmDialog(title: string, message: string, yes: string,
 export function toast(message: string, kind: 'info' | 'error' = 'info', action?: { label: string; icon: IconName; run: () => void }): void {
   let host = document.querySelector('.toasts');
   if (!host) document.body.append((host = h('div', { class: 'toasts' })));
-  const el = h('div', { class: `toast ${kind}` }, icon(kind === 'error' ? 'warning' : 'info'), h('span', null, message));
+  // Saying the same thing again replaces the first one.
+  for (const old of [...host.children]) if ((old as HTMLElement).dataset.message === message) old.remove();
+  const el = h('div', { class: `toast ${kind}`, 'data-message': message }, icon(kind === 'error' ? 'warning' : 'info'), h('span', null, message));
   if (action) el.append(button({ icon: action.icon, label: action.label, onClick: action.run }));
   host.append(el);
-  setTimeout(() => el.remove(), action ? 9000 : 4000);
+  setTimeout(() => el.remove(), action || message.length > 80 ? 9000 : 4000);
 }
 
 export function field(label: string, control: HTMLElement): HTMLLabelElement {

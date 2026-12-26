@@ -1,6 +1,6 @@
 import type { VideoSample } from 'mediabunny';
 import { Lut, luts } from './luts';
-import { BLEND_MODES, Clip, Layer, NEST_DEPTH, Nests, Sequence, Title, curveValue, sourceAt, valueAt, videoAt, visibleClips, wheelTint } from './model';
+import { BLEND_MODES, Clip, Layer, NEST_DEPTH, isOff, Nests, Sequence, Title, curveValue, sourceAt, valueAt, videoAt, visibleClips, wheelTint } from './model';
 
 export type Drawable = VideoSample | ImageBitmap;
 /** Gives the decoded picture of a clip. The key tells apart the same clip shown through different nests. */
@@ -753,7 +753,7 @@ export class Renderer {
     const gl = this.gl;
     const { seq, frame, width, height } = view;
     for (const track of seq.tracks) {
-      if (track.kind !== 'video' || track.muted) continue;
+      if (track.kind !== 'video' || isOff(seq, track)) continue;
       const shown = videoAt(seq, track.id, frame);
       if (!shown) continue;
       const lead = shown.layers[shown.mix !== null && shown.mix >= 0.5 ? 1 : 0].clip;

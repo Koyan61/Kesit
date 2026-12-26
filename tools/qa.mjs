@@ -74,6 +74,7 @@ await ev(`
       const scope = document.querySelector('.scopes select');
       if (scope && scope.value !== 'waveform') { scope.value = 'waveform'; scope.dispatchEvent(new Event('change')); }
       K.store.setTool('select');
+      K.timeline.setTrackHeight(54);
       this.zoom(o.ppf ?? 2);
       return K.media.list().map((m) => ({ name: m.ref.name, status: m.status, error: m.error ?? '', kind: m.ref.kind,
         duration: m.ref.duration, width: m.ref.width, height: m.ref.height, fps: m.ref.fps, v: m.ref.hasVideo, a: m.ref.hasAudio }));
@@ -85,7 +86,7 @@ await ev(`
       const seq = K.store.seq;
       const rows = [...seq.tracks.filter((t) => t.kind === 'video').reverse(), ...seq.tracks.filter((t) => t.kind === 'audio')];
       const row = rows.findIndex((t) => t.id === track);
-      return [r.left + frame * K.timeline.pxPerFrame - K.timeline.scrollX, track === 'ruler' ? r.top + 12 : r.top + 26 + row * 54 + 27 + dy];
+      return [r.left + frame * K.timeline.pxPerFrame - K.timeline.scrollX, track === 'ruler' ? r.top + 12 : r.top + K.timeline.rowTop(row) + K.timeline.rowHeight(rows[row]) / 2 + dy];
     },
     bin(name) {
       const el = [...document.querySelectorAll('.bin-item')].find((e) => e.querySelector('.bin-name').textContent === name);
@@ -631,7 +632,7 @@ Object.assign(scenarios, {
     };
 
     for (let i = 0; i < 3; i++) await key('Ctrl+KeyM');
-    check('Ctrl+M three times opens one export dialog', same(await dialogs(), ['Export video']), await dialogs());
+    check('Ctrl+M three times opens one export dialog', same(await dialogs(), ['Make a video']), await dialogs());
     await key('Escape');
     check('Esc closes it', (await dialogs()).length === 0);
     for (let i = 0; i < 3; i++) await key('Ctrl+Comma');
@@ -1200,6 +1201,150 @@ Object.assign(scenarios, {
     check('a nested sequence cannot be pasted into itself', same(pasted.slice(0, 3), [1, 1, 'a1:0+100 v1:0+100 v1:100+100']), pasted);
     await clickOn('.inspector .btn', 'Back to the sequence above');
     check('the inspector has a way back too', (await state())[0] === 0);
+  },
+});
+
+/** Presses a button in the header of a track, found by its tooltip. */
+async function header(track, title) {
+  const [x, y] = await q(`
+    const seq = K.store.seq;
+    const rows = [...seq.tracks.filter((t) => t.kind === 'video').reverse(), ...seq.tracks.filter((t) => t.kind === 'audio')];
+    const el = document.querySelectorAll('.track-header')[rows.findIndex((t) => t.id === ${JSON.stringify(track)})];
+    const r = [...el.querySelectorAll('button')].find((b) => b.title === ${JSON.stringify(title)}).getBoundingClientRect();
+    return [r.left + r.width / 2, r.top + r.height / 2];`);
+  await click(x, y);
+}
+const lastToast = () => q("return [...document.querySelectorAll('.toast')].pop()?.textContent ?? '';");
+
+Object.assign(scenarios, {
+  async tracks() {
+    const files = { 'red.mp4': `${CHECK_MEDIA}/red.mp4`, 'blue.mp4': `${CHECK_MEDIA}/blue.mp4` };
+    const three = "Q.put('v1', 'red.mp4', 0, 60); Q.put('v1', 'blue.mp4', 60, 60); Q.put('v1', 'red.mp4', 120, 60);";
+
+    await q(`await Q.reset(${JSON.stringify(files)}); ${three} Q.put('a1', 'red.mp4', 0, 120); Q.put('a2', 'red.mp4', 130, 40);`);
+    await press(90, 'v1');
+    await key('Shift+Delete');
+    check('a shot over running music: the gap closes and the music stays whole', await lay() === 'v1:0+60@0 v1:60+60@0 a1:0+120@0 a2:70+40@0', await lay());
+    await key('Ctrl+KeyZ');
+    check('one undo brings it back', await lay() === 'v1:0+60@0 v1:60+60@0 v1:120+60@0 a1:0+120@0 a2:130+40@0', await lay());
+
+    await q("K.store.edit((s) => { s.clips = s.clips.filter((c) => c.track !== 'a2'); }); Q.put('a1', 'blue.mp4', 125, 30);");
+    await press(90, 'v1');
+    await key('Shift+Delete');
+    check('a gap that cannot close says why and names the track', await lay() === 'v1:0+60@0 v1:120+60@0 a1:0+120@0 a1:125+30@0' && (await lastToast()).includes('A1'), [await lay(), await lastToast()]);
+    await press(90, 'v1');
+    check('a click on the gap picks it', same(await q('return K.timeline.gap;'), { track: 'v1', a: 60, b: 120 }), await q('return K.timeline.gap;'));
+    await header('a1', 'Lock track');
+    await press(90, 'v1');
+    await key('Delete');
+    check('with that track locked, Delete closes the picked gap', await lay() === 'v1:0+60@0 v1:60+60@0 a1:0+120@0 a1:125+30@0', await lay());
+
+    await press(20, 'a1');
+    check('a clip on a locked track cannot be picked, and it says so', await q('return Q.sel();') === '' && (await lastToast()).includes('locked'), await lastToast());
+    await q('K.player.seek(30);');
+    await key('Ctrl+Shift+KeyK');
+    check('splitting every track leaves the locked one alone', (await lay()).includes('v1:0+30@0') && (await lay()).includes('a1:0+120@0'), await lay());
+    await key('Ctrl+KeyA');
+    await key('Delete');
+    check('select all and delete leave the locked track alone', await lay() === 'a1:0+120@0 a1:125+30@0', await lay());
+    await header('a1', 'Unlock track');
+    await press(20, 'a1');
+    check('unlocked, it can be picked again', await q('return Q.sel();') === 'a1:0', await q('return Q.sel();'));
+
+    await q(`await Q.reset(${JSON.stringify(files)}); ${three} Q.put('a1', 'red.mp4', 0, 120);`);
+    await q("K.store.select([]); K.player.seek(75);");
+    await key('KeyQ');
+    check('Q trims the shot and closes up without cutting the music', await lay() === 'v1:0+60@0 v1:60+45@15 v1:105+60@0 a1:0+120@0', await lay());
+
+    await q(`await Q.reset(${JSON.stringify(files)}); Q.put('v1', 'red.mp4', 20, 40); Q.put('v2', 'blue.mp4', 20, 20); Q.put('a1', 'red.mp4', 20, 60);`);
+    await press(30, 'v1');
+    await press(30, 'v2', 'Shift');
+    await press(30, 'a1', 'Shift');
+    await key('Ctrl+KeyG');
+    await q('K.store.select([]);');
+    await press(50, 'v1');
+    check('a click on one clip of a group picks them all', await q('return Q.sel();') === 'v1:20 v2:20 a1:20', await q('return Q.sel();'));
+    await pull([50, 'v1'], [90, 'v1']);
+    check('a group moves together', await lay() === 'v1:60+40@0 v2:60+20@0 a1:60+60@0', await lay());
+    await q('K.store.select([]);');
+    await pull([119, 'a1'], [109, 'a1']);
+    check('trimming one clip leaves the others of its group alone', await lay() === 'v1:60+40@0 v2:60+20@0 a1:60+50@0', await lay());
+    await key('Ctrl+KeyC');
+    await q('K.player.seek(150);');
+    await key('Ctrl+KeyV');
+    const groups = await q("return [...new Set(K.store.seq.clips.map((c) => c.group))].length;");
+    check('a pasted group is a group of its own', groups === 2, groups);
+    await press(70, 'v1');
+    await key('Ctrl+KeyG');
+    await press(70, 'v1');
+    check('Ctrl+G again releases the group', await q('return Q.sel();') === 'v1:60', await q('return Q.sel();'));
+
+    await q(`await Q.reset(${JSON.stringify(files)}); Q.put('v1', 'red.mp4', 0, 60); Q.put('v2', 'blue.mp4', 0, 60); Q.put('a1', 'red.mp4', 0, 60); Q.put('a2', 'blue.mp4', 0, 60);`);
+    const heights = () => q("return [...document.querySelectorAll('.track-header')].map((e) => e.offsetHeight);");
+    await key('Shift+Equal');
+    const tall = await heights();
+    await key('Shift+Minus');
+    await key('Shift+Minus');
+    const low = await heights();
+    check('Shift with plus and minus changes the height of the tracks', tall.every((n) => n > 54) && low.every((n) => n < 54), [tall, low]);
+    await wheel(...(await at(100, 'v1')), -300, 'Ctrl+Shift');
+    check('Ctrl+Shift+wheel makes the tracks taller', (await heights())[0] > low[0], await heights());
+    const undo = await q('return K.store.canUndo;');
+    await header('v2', 'Collapse track');
+    check('one track can be collapsed', (await heights())[0] === 20 && (await heights())[1] > 20, await heights());
+    await press(30, 'v2');
+    check('clips on a collapsed track can still be picked', await q('return Q.sel();') === 'v2:0', await q('return Q.sel();'));
+    await press(30, 'v1');
+    check('rows under it answer in the right place', await q('return Q.sel();') === 'v1:0', await q('return Q.sel();'));
+    await key('Shift+KeyC');
+    check('all tracks collapse', same(await heights(), [20, 20, 20, 20]), await heights());
+    await pull([30, 'v1'], [130, 'v2']);
+    check('a clip moves between collapsed tracks', await lay() === 'v2:0+60@0 v2:100+60@0 a1:0+60@0 a2:0+60@0', await lay());
+    await key('Ctrl+KeyZ');
+    check('undo takes the move back and keeps the tracks collapsed', await lay() === 'v1:0+60@0 v2:0+60@0 a1:0+60@0 a2:0+60@0' && same(await heights(), [20, 20, 20, 20]), [await lay(), await heights()]);
+    await key('Shift+KeyC');
+    await key('Shift+Backslash');
+    const fit = await q("const b = document.querySelector('.timeline-body'); return [b.scrollHeight, b.clientHeight];");
+    check('fit shows every track without scrolling', fit[0] <= fit[1] + 1, fit);
+    await q('K.timeline.setTrackHeight(200); document.querySelector(".timeline-body").scrollTop = 10000; await sleep(100);');
+    const box = await q("const r = document.querySelector('.timeline-body').getBoundingClientRect(); return [r.left + 176, r.top, K.timeline.pxPerFrame, K.timeline.scrollX];");
+    await click(box[0] + 45 * box[2] - box[3], box[1] + 12);
+    check('the ruler stays in reach when the tracks are scrolled', await q('return K.player.frame;') === 45, await q('return K.player.frame;'));
+    await q('K.timeline.setTrackHeight(54);');
+
+    await header('a1', 'Solo: only this track');
+    check('solo leaves only that sound track', same(await q('return K.store.seq.tracks.map((t) => K.model.isOff(K.store.seq, t));'), [false, false, false, true]), await q('return K.store.seq.tracks.map((t) => K.model.isOff(K.store.seq, t));'));
+    await header('v1', 'Solo: only this track');
+    check('a solo picture track hides the one above it', await q('return K.model.visibleClips(K.store.seq, 10).map((c) => c.track).join();') === 'v1');
+
+    for (let i = 0; i < 3; i++) await header('a2', 'More');
+    check('the track menu opens once', await q("return document.querySelectorAll('.menu').length;") <= 1, await q("return document.querySelectorAll('.menu').length;"));
+    if (!(await q("return document.querySelectorAll('.menu').length;"))) await header('a2', 'More');
+    await clickOn('.menu-item', 'Rename track');
+    check('one rename dialog', await q("return document.querySelectorAll('dialog[open]').length;") === 1);
+    await q("const i = document.querySelector('dialog[open] input'); i.value = 'Music'; i.dispatchEvent(new Event('input'));");
+    await key('Enter');
+    const box2 = await q("document.querySelector('.menu')?.remove(); [...document.querySelectorAll('.track-header')].pop().querySelector('button:last-child').click(); const r = document.querySelector('.menu').getBoundingClientRect(); const out = [r.top, r.bottom, innerHeight]; document.querySelector('.menu').remove(); return out;");
+    check('the menu of the lowest track fits in the window', box2[0] >= 0 && box2[1] <= box2[2], box2);
+    check('a track can be named', await q("return [...document.querySelectorAll('.track-header .name')].pop().textContent;") === 'Music');
+    await header('a2', 'More');
+    await clickOn('.menu-item', 'Move up');
+    check('a track moves up among its kind', await q("return K.store.seq.tracks.map((t) => t.id).join();") === 'v1,v2,a2,a1', await q("return K.store.seq.tracks.map((t) => t.id).join();"));
+    await header('a2', 'More');
+    await clickOn('.menu-item', 'Delete track');
+    check('a track can be deleted', !(await lay()).includes('a2'), await lay());
+    await key('Ctrl+KeyZ');
+    check('and brought back', (await lay()).includes('a2:0+60'), [await lay(), undo]);
+
+    await q("await Q.reset({}); K.store.edit((s) => { K.model.placeTitle(s, 0, 'Hello'); });");
+    for (let i = 0; i < 3; i++) await key('Ctrl+KeyM');
+    check('Make video opens once', await q("return document.querySelectorAll('dialog[open]').length;") === 1);
+    const presets = await q("return [...document.querySelectorAll('dialog[open] select')][0] ? [...document.querySelectorAll('dialog[open] select')[0].options].map((o) => o.value) : [];");
+    check('upright presets are there', presets.includes('shorts4k') && presets.includes('shorts1080'), presets);
+    await q("const s = document.querySelector('dialog[open] select'); s.value = 'shorts4k'; s.dispatchEvent(new Event('change'));");
+    const size = await q("return [...document.querySelectorAll('dialog[open] input[type=number]')].map((i) => +i.value);");
+    check('the 4K upright preset stays under the encoder limit', same(size.slice(0, 2), [2160, 3840]) && size[2] <= 65, size);
+    await q("document.querySelectorAll('dialog[open]').forEach((d) => d.close());");
   },
 });
 

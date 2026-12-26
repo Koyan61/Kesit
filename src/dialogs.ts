@@ -1,8 +1,8 @@
-import { EXPORT_PRESETS, ExportCodec, SubtitleMode, exportRoute, exportVideo, suggestMbps } from './exporter';
+import { EXPORT_PRESETS, LOW_BITRATE_SHARE, ExportCodec, SubtitleMode, exportRoute, exportVideo, suggestMbps } from './exporter';
 import { t } from './i18n';
 import { Command, allCommands, bindingOf, comboFromEvent, comboLabel, findByBinding, resetBindings, setBinding } from './keys';
 import { MARKER_COLOURS, MarkerColour, clipEnd, formatTimecode, seqEnd, subtitles } from './model';
-import { appVersion, baseName, ffmpegVersion, isTauri, pickSavePath, reveal } from './platform';
+import { appVersion, baseName, ffmpegVersion, folderOf, isTauri, pickSavePath, reveal } from './platform';
 import { player } from './player';
 import { Lang, Theme, setSetting, settings } from './settings';
 import { store } from './store';
@@ -47,7 +47,32 @@ export function openMarkerDialog(id: string): void {
   name.select();
 }
 
+/** Name of one track. An empty name brings back V1, A1 and so on. */
+export function openTrackDialog(id: string): void {
+  const track = store.seq.tracks.find((x) => x.id === id);
+  if (!track || document.querySelector('dialog[open]')) return;
+  let value = track.name ?? '';
+  const name = textInput(value, { onInput: (v) => (value = v), onChange: (v) => (value = v) });
+  const save = () => {
+    dlg.close();
+    store.edit((s) => {
+      const x = s.tracks.find((y) => y.id === id);
+      if (x && value.trim() !== (x.name ?? '')) x.name = value.trim();
+    });
+  };
+  name.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') save();
+  });
+  const dlg = openDialog(t('track.rename'), h('div', { class: 'form' }, field(t('marker.name'), name), h('p', { class: 'hint' }, t('track.renameHint'))), [
+    button({ icon: 'close', label: t('common.cancel'), onClick: () => dlg.close() }),
+    button({ icon: 'check', label: t('common.done'), class: 'primary', onClick: save }),
+  ]);
+  name.focus();
+  name.select();
+}
+
 export function openExportDialog(): void {
+  if (document.querySelector('dialog[open]')) return;
   const seq = store.seq;
   const end = seqEnd(seq);
   if (!end) {
@@ -110,7 +135,7 @@ export function openExportDialog(): void {
           toast(t('export.unsupported'), 'error');
           return;
         }
-        const name = `${store.path ? baseName(store.path).replace(/\.kesit$/i, '') : 'kesit'}.mp4`;
+        const name = store.path ? `${folderOf(store.path)}${baseName(store.path).replace(/\.kesit$/i, '')}.mp4` : 'kesit.mp4';
         const path = await pickSavePath(name, t('export.fileType'), 'mp4');
         if (!path) return;
         dlg.close();
@@ -126,6 +151,7 @@ async function runExport(opts: Parameters<typeof exportVideo>[1]): Promise<void>
   player.pause();
   let cancelled = false;
   let finished = false;
+  let got = opts.bitrate;
   const bar = h('progress', { max: 1, value: 0 });
   const label = h('span', null, '0%');
   const started = performance.now();
@@ -144,10 +170,13 @@ async function runExport(opts: Parameters<typeof exportVideo>[1]): Promise<void>
       }
       const left = done > 0.02 ? Math.round(((performance.now() - started) / 1000) * (1 / done - 1)) : null;
       label.textContent = `${Math.round(done * 100)}%${left !== null ? ` · ${t('export.remaining', { seconds: left })}` : ''}`;
-    }, () => cancelled);
+    }, () => cancelled, (bits) => (got = bits));
     finished = true;
     dlg.close();
     const message = t(result === 'kept-h264' ? 'export.keptH264' : 'export.done');
+    if (result !== 'cancelled' && got < opts.bitrate * LOW_BITRATE_SHARE) {
+      toast(t('export.lowBitrate', { got: (got / 1e6).toFixed(1), asked: Math.round(opts.bitrate / 1e6) }), 'error');
+    }
     if (result === 'cancelled') toast(t('export.cancelled'));
     else if (isTauri) toast(message, 'info', { label: t('export.reveal'), icon: 'reveal', run: () => void reveal(opts.path) });
     else toast(message);

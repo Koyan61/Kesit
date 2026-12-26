@@ -4,14 +4,14 @@ import { Command, register } from './keys';
 import { luts } from './luts';
 import { media } from './media';
 import {
-  Clip, Project, TrackKind, addTrack, carve, clipEnd, cloneClip, copyLook, editPoints, nestClips, nestUses, insertGap, keyFrames, neighbour, newProject,
+  Clip, Project, TrackKind, addTrack, carve, clipEnd, cloneClip, copyLook, editPoints, nestClips, nestUses, insertGap, keyFrames, neighbour, newProject, closeRange, isLocked, withGrouped, Track,
   normalizeProject, placeAdjustment, placeMedia, placeSubtitle, placeTitle, removeClips, rippleDelete, rippleRange, seqEnd, setReverse, splitAt, trackById,
   subtitles, uid,
   withLinked,
 } from './model';
 import {
   Picked, autosavePath, baseName, fileExists, isTauri, pickLut, pickMedia, pickProject, pickSavePath, pickSequenceFrame, pickTextFile,
-  readText, removeFile, writeText,
+  readText, removeFile, takeProject, writeText,
 } from './platform';
 import { player } from './player';
 import { bin, inspector } from './panels';
@@ -63,7 +63,7 @@ function askRestore(): Promise<'restore' | 'discard' | null> {
   ]);
 }
 
-function parseProject(text: string): Project {
+export function parseProject(text: string): Project {
   const data = JSON.parse(text) as Project;
   if (data?.app !== 'kesit' || !data.seq || !Array.isArray(data.media)) throw new Error(t('project.invalid'));
   return normalizeProject(data);
@@ -88,6 +88,27 @@ export async function openProjectPath(path: string): Promise<void> {
     if (answer === 'discard') await removeFile(backup).catch(() => {});
   }
   await loadProject(await readText(path), path);
+}
+
+let openingRequest = false;
+
+/** Opens the project another start of the program handed over, after asking about unsaved changes. */
+export async function openRequested(): Promise<void> {
+  // The question about unsaved changes stays the only one; it leads to whichever project was asked for last.
+  if (openingRequest) return;
+  openingRequest = true;
+  try {
+    if (!(await confirmDiscard())) {
+      await takeProject();
+      return;
+    }
+    const path = await takeProject();
+    if (path) await openProjectPath(path);
+  } catch (e) {
+    toast(e instanceof Error ? e.message : String(e), 'error');
+  } finally {
+    openingRequest = false;
+  }
 }
 
 async function newProjectAction(): Promise<void> {
@@ -124,7 +145,7 @@ export async function saveProject(saveAs = false): Promise<boolean> {
     if (old) await removeFile(old).catch(() => {});
     store.markSaved(isTauri ? path : null);
     if (isTauri) setSetting('lastProject', path);
-    toast(t('project.saved'));
+    toast(t('project.saved'), 'info', { label: t('cmd.file.export'), icon: 'export', run: openExportDialog });
     return true;
   } catch (e) {
     toast(e instanceof Error ? e.message : String(e), 'error');
@@ -153,8 +174,31 @@ async function importSequenceAction(): Promise<void> {
 
 function deleteSelection(ripple: boolean): void {
   const ids = selected();
-  if (!ids.size) return;
-  store.edit((s) => (ripple ? rippleDelete(s, ids) : removeClips(s, ids)));
+  if (!ids.size) {
+    if (timeline.gap) closeGap();
+    return;
+  }
+  let blocked: Track | null = null;
+  store.edit((s) => {
+    if (ripple) blocked = rippleDelete(s, ids);
+    else removeClips(s, ids);
+  });
+  if (blocked) toastBlocked(blocked);
+}
+
+const toastBlocked = (track: Track) => toast(t('gap.blocked', { track: timeline.trackLabel(track) }), 'error');
+
+/** Closes the gap that was clicked, or else the one under the playhead on the lowest open video track. */
+function closeGap(): void {
+  const gap = timeline.gap ?? timeline.gapAt(store.seq.tracks.find((x) => x.kind === 'video' && !x.locked)?.id ?? '', player.frame);
+  if (!gap) return;
+  let blocked: Track | null = null;
+  store.edit((s) => {
+    blocked = closeRange(s, gap.a, gap.b);
+  });
+  if (blocked) toastBlocked(blocked);
+  else timeline.gap = null;
+  timeline.invalidate();
 }
 
 /** Cuts the selected clips under the playhead, or every clip under it when none of them is selected. */
@@ -170,7 +214,7 @@ function splitAtPlayhead(all = false): void {
 /** Q and W: cut from the nearest edit to the playhead and close the gap. */
 function rippleTrim(side: 'prev' | 'next'): void {
   const frame = player.frame;
-  const under = store.seq.clips.filter((c) => c.start < frame && frame < clipEnd(c));
+  const under = store.seq.clips.filter((c) => c.start < frame && frame < clipEnd(c) && !isLocked(store.seq, c.track));
   if (!under.length) return;
   if (side === 'prev') {
     const from = Math.max(...under.map((c) => c.start));
@@ -199,12 +243,13 @@ function paste(insert = false): void {
   let end = frame;
   store.edit((s) => {
     const fresh = clipboard
-      .filter((c) => trackById(s, c.track) && (c.media ? media.get(c.media) : !c.nest || store.nests[c.nest]))
+      .filter((c) => trackById(s, c.track) && !isLocked(s, c.track) && (c.media ? media.get(c.media) : !c.nest || store.nests[c.nest]))
       // A nested sequence cannot be put inside itself.
       .filter((c) => !c.nest || !store.openNests.some((open) => nestUses(store.nests, c.nest, open)))
       .map((c) => {
         if (c.link && !relink.has(c.link)) relink.set(c.link, uid());
-        return cloneClip(c, { id: uid(), start: c.start - first + frame, link: c.link ? relink.get(c.link)! : null });
+        if (c.group && !relink.has(c.group)) relink.set(c.group, uid());
+        return cloneClip(c, { id: uid(), start: c.start - first + frame, link: c.link ? relink.get(c.link)! : null, group: c.group ? relink.get(c.group)! : null });
       });
     if (!fresh.length) return;
     const keep = new Set(fresh.map((c) => c.id));
@@ -241,6 +286,29 @@ function toggleLink(): void {
       clips.forEach((c) => (c.link = link));
     }
   });
+}
+
+/** Holds the selected clips together, or lets them go when they are one group already. */
+function toggleGroup(): void {
+  const ids = selected();
+  const clips = store.seq.clips.filter((c) => ids.has(c.id));
+  if (!clips.length) return;
+  const together = !!clips[0].group && clips.every((c) => c.group === clips[0].group);
+  if (clips.length < 2 && !together) {
+    toast(t('group.needTwo'), 'error');
+    return;
+  }
+  const group = together ? null : uid();
+  store.edit((s) => {
+    for (const c of s.clips) if (ids.has(c.id)) c.group = group;
+  });
+  toast(t(together ? 'group.off' : 'group.on', { count: clips.length }));
+}
+
+/** Collapses every track, or opens them all when none is left to collapse. */
+function toggleAllTracks(): void {
+  const { tracks } = store.seq;
+  store.collapse(tracks, tracks.some((x) => !x.collapsed));
 }
 
 function addSelectedMedia(insert = false): void {
@@ -322,7 +390,7 @@ const returnTo: number[] = [];
 
 /** Puts the selected clips into a sequence of their own, shown by one clip in their place. */
 function nestSelection(): void {
-  const ids = withLinked(store.seq, store.selection);
+  const ids = withGrouped(store.seq, store.selection);
   if (!ids.size) return;
   let made: string[] = [];
   store.edit((s, root) => {
@@ -359,7 +427,7 @@ function addAdjustment(): void {
 function targets(kind: TrackKind): Clip[] {
   const seq = store.seq;
   const frame = player.frame;
-  const ofKind = seq.clips.filter((c) => trackById(seq, c.track)?.kind === kind);
+  const ofKind = seq.clips.filter((c) => trackById(seq, c.track)?.kind === kind && !isLocked(seq, c.track));
   const picked = ofKind.filter((c) => store.selection.has(c.id));
   return picked.length ? picked : ofKind.filter((c) => c.start <= frame && frame <= clipEnd(c));
 }
@@ -508,13 +576,15 @@ export function registerCommands(): void {
     c('edit.pasteAttributes', 'edit', 'pasteLook', 'Ctrl+Alt+KeyV', pasteAttributes),
     c('edit.delete', 'edit', 'trash', 'Delete', () => deleteSelection(false)),
     c('edit.rippleDelete', 'edit', 'trash', 'Shift+Delete', () => deleteSelection(true)),
-    c('edit.selectAll', 'edit', 'check', 'Ctrl+KeyA', () => store.select(store.seq.clips.map((x) => x.id))),
+    c('edit.selectAll', 'edit', 'check', 'Ctrl+KeyA', () => store.select(store.seq.clips.filter((x) => !isLocked(store.seq, x.track)).map((x) => x.id))),
     c('edit.deselect', 'edit', 'close', 'Ctrl+Shift+KeyA', () => store.select([])),
     c('edit.split', 'edit', 'split', 'Ctrl+KeyK', () => splitAtPlayhead()),
     c('edit.splitAll', 'edit', 'split', 'Ctrl+Shift+KeyK', () => splitAtPlayhead(true)),
     c('edit.rippleTrimPrev', 'edit', 'ripple', 'KeyQ', () => rippleTrim('prev')),
     c('edit.rippleTrimNext', 'edit', 'ripple', 'KeyW', () => rippleTrim('next')),
     c('edit.link', 'edit', 'link', 'Ctrl+KeyL', toggleLink),
+    c('clip.group', 'edit', 'group', 'Ctrl+KeyG', toggleGroup),
+    c('edit.closeGap', 'edit', 'ripple', '', closeGap),
     c('clip.addToTimeline', 'edit', 'addToTimeline', 'Period', () => addSelectedMedia()),
     c('clip.insertToTimeline', 'edit', 'insert', 'Comma', () => addSelectedMedia(true)),
     c('track.addVideo', 'edit', 'plus', '', () => store.edit((s) => void addTrack(s, 'video'))),
@@ -547,6 +617,10 @@ export function registerCommands(): void {
     c('view.zoomIn', 'view', 'zoomIn', 'Equal', () => timeline.zoomBy(1.4)),
     c('view.zoomOut', 'view', 'zoomOut', 'Minus', () => timeline.zoomBy(1 / 1.4)),
     c('view.zoomFit', 'view', 'zoomFit', 'Backslash', () => timeline.zoomFit()),
+    c('view.tracksTaller', 'view', 'taller', 'Shift+Equal', () => timeline.scaleTracks(1.25)),
+    c('view.tracksShorter', 'view', 'shorter', 'Shift+Minus', () => timeline.scaleTracks(1 / 1.25)),
+    c('view.tracksFit', 'view', 'zoomFit', 'Shift+Backslash', () => timeline.fitTracks()),
+    c('view.tracksCollapse', 'view', 'collapseAll', 'Shift+KeyC', toggleAllTracks),
     c('view.scopes', 'view', 'scopes', '', () => {
       scopes.toggle();
       player.invalidate();
@@ -584,6 +658,11 @@ export function registerCommands(): void {
 export async function restoreSession(): Promise<void> {
   if (!isTauri) return;
   try {
+    const asked = await takeProject();
+    if (asked) {
+      await openProjectPath(asked);
+      return;
+    }
     if (settings.lastProject && (await fileExists(settings.lastProject))) {
       await openProjectPath(settings.lastProject);
       return;

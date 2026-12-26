@@ -9,6 +9,8 @@ export interface Settings {
   previewScale: number;
   snapping: boolean;
   timelineHeight: number;
+  /** Height of a track that is not collapsed, in pixels. */
+  trackHeight: number;
   lastProject: string | null;
 }
 
@@ -20,7 +22,8 @@ const defaults: Settings = {
   keys: {},
   previewScale: 0.5,
   snapping: true,
-  timelineHeight: 300,
+  timelineHeight: 340,
+  trackHeight: 54,
   lastProject: null,
 };
 

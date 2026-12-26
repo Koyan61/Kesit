@@ -2,7 +2,7 @@ import { VideoSample } from 'mediabunny';
 import { playClip } from './audio';
 import { luts } from './luts';
 import { FrameSource, media } from './media';
-import { Clip, Sequence, audioRange, mediaFrames, seqEnd, sourceAt, stepOf, trackById, soundingClips, visibleLeaves } from './model';
+import { Clip, Sequence, audioRange, isOff, mediaFrames, seqEnd, sourceAt, stepOf, trackById, soundingClips, visibleLeaves } from './model';
 import { Renderer, composite } from './render';
 import { scopes } from './scopes';
 import { settings } from './settings';
@@ -369,7 +369,7 @@ class Player {
       for (const clip of seq.clips) {
         const track = trackById(seq, clip.track);
         const soon = clip.start > frame && clip.start - frame <= seq.fps;
-        if (soon && !shown.has(clip.id) && track?.kind === 'video' && !track.muted) wanted.push({ key: clip.id, clip, frame, active: false });
+        if (soon && !shown.has(clip.id) && track?.kind === 'video' && !isOff(seq, track)) wanted.push({ key: clip.id, clip, frame, active: false });
       }
     }
     const fraction = this.time * seq.fps - frame;

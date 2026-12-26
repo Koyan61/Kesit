@@ -21,6 +21,8 @@ export const MEDIA_EXT = {
   image: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'exr', 'tga', 'tif', 'tiff'],
 };
 
+/** The folder part of a path with its last separator, or nothing. */
+export const folderOf = (path: string) => path.slice(0, path.length - baseName(path).length);
 export const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 export const extOf = (name: string) => (name.includes('.') ? name.split('.').pop()!.toLowerCase() : '');
 
@@ -85,6 +87,7 @@ export async function pickTextFile(filterName: string, ext: string): Promise<{ k
   return path ? { key: path, text: await readText(path) } : null;
 }
 
+/** Asks where to save. The default can be a bare name or a full path. */
 export async function pickSavePath(defaultName: string, filterName: string, ext: string): Promise<string | null> {
   if (!isTauri) return defaultName;
   return await exclusive(() => save({ defaultPath: defaultName, filters: [{ name: filterName, extensions: [ext] }] }));
@@ -175,6 +178,27 @@ export async function openExportFile(path: string): Promise<ExportFile> {
       withProgress(`export-${id}`, onProgress, () => invoke<string>('export_convert', { id, path, bitrate, seconds })),
     abort: () => invoke<void>('export_abort', { id }),
   };
+}
+
+export interface ExportJob {
+  project: string;
+  video: string;
+  width: number | null;
+  height: number | null;
+  mbps: number | null;
+}
+
+/** What to export when the program was started from the command line without a window. */
+export const exportJob = async () => (isTauri ? await invoke<ExportJob | null>('export_job') : null);
+export const jobLog = (text: string) => invoke<void>('job_log', { text });
+export const jobExit = (code: number) => invoke<void>('job_exit', { code });
+
+/** The project the program was started with, until it has been asked for once. */
+export const takeProject = async () => (isTauri ? await invoke<string | null>('take_project') : null);
+
+/** Runs when a project is opened from Windows while the app is already running. */
+export function onOpenRequest(handler: () => void): void {
+  if (isTauri) void listen('open-request', handler);
 }
 
 export function onFileDrop(handler: (paths: string[]) => void): void {

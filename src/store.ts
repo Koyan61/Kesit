@@ -1,4 +1,4 @@
-import { Nests, Project, Sequence, newProject, normalizeProject } from './model';
+import { Nests, Project, Sequence, Track, isLocked, newProject, normalizeProject } from './model';
 
 export type Tool = 'select' | 'razor' | 'ripple' | 'roll' | 'slip';
 export type StoreEvent = 'change' | 'selection' | 'tool' | 'project' | 'dirty';
@@ -130,6 +130,14 @@ class Store {
     this.emit('change');
   }
 
+  /** Shows tracks as thin rows, or in full again. Not an undo step. */
+  collapse(tracks: Track[], collapsed: boolean): void {
+    this.commit();
+    for (const t of tracks) t.collapsed = collapsed;
+    this.touch();
+    this.emit('change');
+  }
+
   get canUndo(): boolean {
     return this.undoStack.length > 0;
   }
@@ -150,7 +158,10 @@ class Store {
     const state = from.pop();
     if (state === undefined) return;
     to.push(JSON.stringify(this.root));
+    // Which tracks are collapsed is how the user looks at the project, not an edit to take back.
+    const collapsed = new Map([this.root, ...Object.values(this.nests)].flatMap((s) => s.tracks.map((t) => [t.id, t.collapsed])));
     this.project.seq = JSON.parse(state);
+    for (const s of [this.root, ...Object.values(this.nests)]) for (const t of s.tracks) if (collapsed.has(t.id)) t.collapsed = collapsed.get(t.id);
     this.touch();
     this.pruneSelection();
     this.emit('change');
@@ -206,7 +217,7 @@ class Store {
   }
 
   private pruneSelection(): void {
-    const alive = new Set(this.seq.clips.map((c) => c.id));
+    const alive = new Set(this.seq.clips.filter((c) => !isLocked(this.seq, c.track)).map((c) => c.id));
     let changed = false;
     for (const id of [...this.selection]) {
       if (!alive.has(id)) {

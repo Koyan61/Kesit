@@ -1,11 +1,12 @@
-import { confirmClose, importPicked, importSrtText, openProjectPath, registerCommands, restoreSession, srtText, startAutosave } from './actions';
+import { confirmClose, importPicked, importSrtText, openProjectPath, openRequested, registerCommands, restoreSession, srtText, startAutosave } from './actions';
 import { t } from './i18n';
 import { installKeyHandler, loadKeyboardLayout, run } from './keys';
 import { exportRoute, exportVideo } from './exporter';
+import { runExportJob } from './job';
 import { luts } from './luts';
 import { media } from './media';
 import * as model from './model';
-import { baseName, isTauri, onCloseRequested, onFileDrop, setWindowTheme, setWindowTitle } from './platform';
+import { baseName, exportJob, isTauri, onCloseRequested, onFileDrop, onOpenRequest, setWindowTheme, setWindowTitle } from './platform';
 import { player } from './player';
 import { bin, inspector, preview, topbar } from './panels';
 import { scopes } from './scopes';
@@ -61,6 +62,11 @@ function mount(): void {
 }
 
 async function start(): Promise<void> {
+  const job = await exportJob();
+  if (job) {
+    await runExportJob(job);
+    return;
+  }
   registerCommands();
   installKeyHandler();
   await loadKeyboardLayout();
@@ -112,6 +118,7 @@ async function start(): Promise<void> {
   }
   startAutosave();
   await restoreSession();
+  onOpenRequest(() => void openRequested());
 
   if (import.meta.env.DEV) Object.assign(window, { kesit: { store, player, media, luts, timeline, inspector, scopes, run, model, subs: { importText: importSrtText, exportText: srtText }, exportRoute, exportVideo, openProjectPath } });
 }

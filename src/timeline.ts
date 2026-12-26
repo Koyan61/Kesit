@@ -1,20 +1,24 @@
-import { openMarkerDialog } from './dialogs';
+import { openMarkerDialog, openTrackDialog } from './dialogs';
 import { t } from './i18n';
 import { hint, run } from './keys';
 import { PEAKS_PER_SEC, media } from './media';
 import {
   Clip, MediaRef, STILL_SECONDS, Sequence, Track, carve, clipById, clipEnd, envelope, formatTimecode, headSpan, keyFrames,
   mediaFrames, neighbour, placeMedia, rippleRoom, seqEnd, shiftFrom, splitAt, stepOf, tailSpan, trackById, tracksOf,
-  trimHead, trimRoom, withLinked, MARKER_COLOURS,
+  trimHead, trimRoom, withGrouped, withLinked, isLocked, isOff, moveTrack, removeTrack, MARKER_COLOURS,
 } from './model';
 import { player } from './player';
 import { setSetting, settings } from './settings';
 import { Tool, store } from './store';
-import { IconName, button, h, icon } from './ui';
+import { IconName, button, h, icon, showMenu, toast } from './ui';
 
 const RULER_H = 26;
 const MARKER_W = 6;
-const TRACK_H = 54;
+const COLLAPSED_H = 20;
+const MIN_TRACK_H = 28;
+const MAX_TRACK_H = 220;
+/** Clips lower than this show only their name. */
+const DETAIL_H = 24;
 const EDGE_PX = 7;
 const SNAP_PX = 9;
 const DRAG_START_PX = 3;
@@ -32,6 +36,13 @@ type Drag =
   | { kind: 'slip'; ids: Set<string>; x0: number }
   | { kind: 'fade'; id: string; side: 'in' | 'out'; x0: number };
 
+/** Empty time between two clips of a track. */
+export interface Gap {
+  track: string;
+  a: number;
+  b: number;
+}
+
 interface Ghost {
   frame: number;
   len: number;
@@ -43,7 +54,14 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 class Timeline {
   pxPerFrame = 4;
   scrollX = 0;
+  /** The gap that was clicked last. */
+  gap: Gap | null = null;
 
+  private body: HTMLElement = document.createElement('div');
+  private bar: HTMLElement = document.createElement('div');
+  private barFill: HTMLElement = document.createElement('div');
+  /** Where the bar was last put or found, to tell the user's scrolling from the timeline's own. */
+  private barAt = 0;
   private canvas = document.createElement('canvas');
   private ctx = this.canvas.getContext('2d')!;
   private headers: HTMLElement = document.createElement('div');
@@ -71,7 +89,10 @@ class Timeline {
       this.renderHeaders();
       this.invalidate();
     });
-    store.on('selection', () => this.invalidate());
+    store.on('selection', () => {
+      this.gap = null;
+      this.invalidate();
+    });
     store.on('tool', () => this.renderToolbar());
     store.on('project', () => {
       this.renderToolbar();
@@ -94,8 +115,18 @@ class Timeline {
     this.renderToolbar();
     this.renderHeaders();
     this.readColors();
-    return h('section', { class: 'timeline' }, this.toolbar,
-      h('div', { class: 'timeline-body' }, this.headers, this.canvas));
+    this.body = h('div', { class: 'timeline-body', onScroll: () => this.invalidate() }, this.headers, this.canvas);
+    this.barFill = h('div');
+    this.bar = h('div', {
+      class: 'timeline-scroll',
+      onScroll: () => {
+        if (this.bar.scrollLeft === this.barAt) return;
+        this.barAt = this.bar.scrollLeft;
+        this.scrollX = this.bar.scrollLeft;
+        this.invalidate();
+      },
+    }, this.barFill);
+    return h('section', { class: 'timeline' }, this.toolbar, this.body, this.bar);
   }
 
   readColors(): void {
@@ -120,11 +151,12 @@ class Timeline {
       ...(inside ? [h('div', { class: 'group' }, cmd('seq.back', 'back'), h('span', { class: 'nest-name' }, store.seq.name ?? ''))] : []),
       h('div', { class: 'group' }, tool('select', 'select'), tool('razor', 'razor'), tool('ripple', 'ripple'), tool('roll', 'roll'), tool('slip', 'slip')),
       h('div', { class: 'group' }, cmd('view.snap', 'snap', settings.snapping ? 'active' : ''), cmd('edit.split', 'split'), cmd('marker.add', 'marker')),
-      h('div', { class: 'group' }, cmd('clip.addTitle', 'title'), cmd('subs.add', 'subtitles'), cmd('clip.addAdjustment', 'adjust'), cmd('clip.nest', 'nest'), cmd('clip.videoTransition', 'transition')),
+      h('div', { class: 'group' }, cmd('clip.addTitle', 'title'), cmd('subs.add', 'subtitles'), cmd('clip.addAdjustment', 'adjust'), cmd('clip.group', 'group'), cmd('clip.nest', 'nest'), cmd('clip.videoTransition', 'transition')),
       h('div', { class: 'spacer' }),
       h('div', { class: 'group' },
         button({ icon: 'plus', label: t('timeline.addVideo'), onClick: () => run('track.addVideo') }),
         button({ icon: 'plus', label: t('timeline.addAudio'), onClick: () => run('track.addAudio') })),
+      h('div', { class: 'group' }, cmd('view.tracksCollapse', 'collapseAll'), cmd('view.tracksShorter', 'shorter'), cmd('view.tracksTaller', 'taller'), cmd('view.tracksFit', 'zoomFit')),
       h('div', { class: 'group' }, cmd('view.zoomOut', 'zoomOut'), cmd('view.zoomIn', 'zoomIn'), cmd('view.zoomFit', 'zoomFit')),
     );
   }
@@ -138,33 +170,101 @@ class Timeline {
     return [...tracksOf(seq, 'video').reverse(), ...tracksOf(seq, 'audio')];
   }
 
-  private trackLabel(track: Track): string {
+  trackLabel(track: Track): string {
+    if (track.name) return track.name;
     if (track.subs) return t('track.subs');
     const list = tracksOf(store.seq, track.kind);
     return `${track.kind === 'video' ? 'V' : 'A'}${list.indexOf(track) + 1}`;
   }
 
   private renderHeaders(): void {
-    const rows = this.rows();
-    this.headers.replaceChildren(h('div', { class: 'ruler-corner' }), ...rows.map((track) => {
+    const { tracks } = store.seq;
+    this.headers.replaceChildren(h('div', { class: 'ruler-corner' }), ...this.rows().map((track) => {
       const video = track.kind === 'video';
-      const name = video ? (track.muted ? 'eyeOff' : 'eye') : track.muted ? 'volumeOff' : 'volume';
-      const title = t(video ? (track.muted ? 'track.show' : 'track.hide') : track.muted ? 'track.unmute' : 'track.mute');
-      return h('div', { class: `track-header ${track.muted ? 'off' : ''}` },
-        h('button', {
-          class: 'btn', type: 'button', title,
-          onClick: () => store.edit((s) => {
-            const tr = trackById(s, track.id);
-            if (tr) tr.muted = !tr.muted;
-          }),
-        }, icon(name), h('span', null, this.trackLabel(track))));
+      const change = (fn: (tr: Track, s: Sequence) => void) => store.edit((s) => {
+        const tr = trackById(s, track.id);
+        if (tr) fn(tr, s);
+      });
+      const small = (name: IconName, title: string, on: boolean, onClick: () => void) =>
+        h('button', { class: `btn small ${on ? 'active' : ''}`, type: 'button', title, onClick }, icon(name, 14), h('span', null, title));
+      const collapse = small(track.collapsed ? 'folded' : 'expanded', t(track.collapsed ? 'track.expand' : 'track.collapse'), false,
+        () => store.collapse([track], !track.collapsed));
+      const mute = h('button', {
+        class: 'btn name', type: 'button',
+        title: t(video ? (track.muted ? 'track.show' : 'track.hide') : track.muted ? 'track.unmute' : 'track.mute'),
+        onClick: () => change((tr) => (tr.muted = !tr.muted)),
+      }, icon(video ? (track.muted ? 'eyeOff' : 'eye') : track.muted ? 'volumeOff' : 'volume', 14), h('span', null, this.trackLabel(track)));
+      const solo = small('solo', t(track.solo ? 'track.soloOff' : 'track.solo'), !!track.solo, () => change((tr) => (tr.solo = !tr.solo)));
+      const lock = small(track.locked ? 'lock' : 'lockOpen', t(track.locked ? 'track.unlock' : 'track.lock'), !!track.locked,
+        () => change((tr) => (tr.locked = !tr.locked)));
+      const openMenu = () => {
+        const others = tracks.filter((x) => x.id !== track.id);
+        showMenu(more, [
+          { icon: 'rename', label: t('track.rename'), run: () => openTrackDialog(track.id) },
+          { icon: 'check', label: t('track.selectAll'), run: () => store.select(withGrouped(store.seq, store.seq.clips.filter((c) => c.track === track.id).map((c) => c.id))) },
+          null,
+          { icon: track.collapsed ? 'expanded' : 'folded', label: t(track.collapsed ? 'track.expand' : 'track.collapse'), run: () => store.collapse([track], !track.collapsed) },
+          { icon: 'collapseAll', label: t('track.collapseOthers'), run: () => { store.collapse(others, true); store.collapse([track], false); } },
+          null,
+          { icon: track.locked ? 'lockOpen' : 'lock', label: t(track.locked ? 'track.unlock' : 'track.lock'), run: () => change((tr) => (tr.locked = !tr.locked)) },
+          { icon: 'solo', label: t(track.solo ? 'track.soloOff' : 'track.solo'), run: () => change((tr) => (tr.solo = !tr.solo)) },
+          null,
+          { icon: 'up', label: t('track.moveUp'), run: () => change((_, s) => moveTrack(s, track.id, true)) },
+          { icon: 'down', label: t('track.moveDown'), run: () => change((_, s) => moveTrack(s, track.id, false)) },
+          ...(track.locked ? [] : [null, {
+            icon: 'trash' as IconName, label: t('track.delete'),
+            run: () => {
+              change((_, s) => removeTrack(s, track.id));
+              toast(t('track.deleted', { track: this.trackLabel(track) }), 'info', { label: t('cmd.edit.undo'), icon: 'undo', run: () => run('edit.undo') });
+            },
+          }]),
+        ]);
+      };
+      const more: HTMLButtonElement = small('more', t('track.more'), false, openMenu);
+      return h('div', {
+        class: `track-header ${isOff(store.seq, track) ? 'off' : ''} ${track.collapsed ? 'thin' : ''}`, style: `height:${this.rowHeight(track)}px`,
+        onContextmenu: openMenu, onDblclick: (e: MouseEvent) => !(e.target as HTMLElement).closest('button') && openTrackDialog(track.id),
+      }, collapse, mute, solo, lock, more);
     }));
     this.resize();
   }
 
+  private rowHeight(track: Track): number {
+    return track.collapsed ? COLLAPSED_H : settings.trackHeight;
+  }
+
+  /** Where a row starts; one past the last row gives the end of the tracks. */
+  private rowTop(row: number, rows = this.rows()): number {
+    return rows.slice(0, row).reduce((y, track) => y + this.rowHeight(track), RULER_H);
+  }
+
+  /** Changes the height of the tracks and keeps the one under the pointer, or at the top, where it is. */
+  scaleTracks(factor: number, clientY?: number): void {
+    const y = clientY === undefined ? RULER_H : clientY - this.body.getBoundingClientRect().top;
+    const at = Math.max(RULER_H, y + this.body.scrollTop);
+    const rows = this.rows();
+    const row = Math.min(rows.length - 1, this.rowAt(at));
+    const part = (at - this.rowTop(row, rows)) / this.rowHeight(rows[row]);
+    this.setTrackHeight(settings.trackHeight * factor);
+    this.body.scrollTop = this.rowTop(row, rows) + part * this.rowHeight(rows[row]) - y;
+  }
+
+  /** Makes every track that is not collapsed as tall as fits without scrolling. */
+  fitTracks(): void {
+    const open = this.rows().filter((track) => !track.collapsed);
+    const thin = this.rows().length - open.length;
+    if (open.length) this.setTrackHeight((this.body.clientHeight - RULER_H - thin * COLLAPSED_H) / open.length);
+    this.body.scrollTop = 0;
+  }
+
+  private setTrackHeight(height: number): void {
+    setSetting('trackHeight', Math.round(clamp(height, MIN_TRACK_H, MAX_TRACK_H)));
+    this.renderHeaders();
+  }
+
   private resize(): void {
-    const rows = this.rows().length;
-    const height = RULER_H + rows * TRACK_H;
+    const rows = this.rows();
+    const height = this.rowTop(rows.length, rows);
     const width = this.canvas.clientWidth;
     const dpr = devicePixelRatio || 1;
     this.canvas.style.height = `${height}px`;
@@ -221,12 +321,31 @@ class Timeline {
   }
 
   private rowAt(y: number): number {
-    return Math.floor((y - RULER_H) / TRACK_H);
+    if (y < RULER_H) return -1;
+    const rows = this.rows();
+    let end = RULER_H;
+    for (let i = 0; i < rows.length; i++) if (y < (end += this.rowHeight(rows[i]))) return i;
+    return rows.length;
+  }
+
+  /** The ruler stays at the top of the view while the tracks scroll under it. */
+  private onRuler(y: number): boolean {
+    return y - this.body.scrollTop < RULER_H;
+  }
+
+  /** The empty time around a frame on a track, when a clip follows it. */
+  gapAt(trackId: string, frame: number): Gap | null {
+    if (isLocked(store.seq, trackId)) return null;
+    const on = store.seq.clips.filter((c) => c.track === trackId);
+    if (on.some((c) => c.start <= frame && frame < clipEnd(c))) return null;
+    const b = Math.min(...on.filter((c) => c.start > frame).map((c) => c.start));
+    const a = Math.max(0, ...on.filter((c) => clipEnd(c) <= frame).map(clipEnd));
+    return Number.isFinite(b) && b > a ? { track: trackId, a, b } : null;
   }
 
   private hit(x: number, y: number): { clip: Clip; edge: 'l' | 'r' | null; fade?: 'in' | 'out' } | null {
     const track = this.rows()[this.rowAt(y)];
-    if (!track || y < RULER_H) return null;
+    if (!track || track.locked || this.onRuler(y)) return null;
     const frame = this.frameAt(x);
     const slack = EDGE_PX / this.pxPerFrame;
     const onTrack = store.seq.clips.filter((c) => c.track === track.id);
@@ -237,8 +356,8 @@ class Timeline {
     if (!best) return null;
     const x0 = best.start * this.pxPerFrame - this.scrollX;
     const x1 = clipEnd(best) * this.pxPerFrame - this.scrollX;
-    if (track.kind === 'audio' && x1 - x0 >= FADE_MIN_CLIP_PX) {
-      const dy = y - (RULER_H + this.rowAt(y) * TRACK_H + 3 + FADE_HANDLE_Y);
+    if (track.kind === 'audio' && x1 - x0 >= FADE_MIN_CLIP_PX && this.rowHeight(track) >= DETAIL_H) {
+      const dy = y - (this.rowTop(this.rowAt(y)) + 3 + FADE_HANDLE_Y);
       const near = (hx: number) => Math.hypot(x - hx, dy) <= FADE_HANDLE_PX;
       if (near(x1 - best.fadeOut * this.pxPerFrame)) return { clip: best, edge: null, fade: 'out' };
       if (near(x0 + best.fadeIn * this.pxPerFrame)) return { clip: best, edge: null, fade: 'in' };
@@ -251,7 +370,7 @@ class Timeline {
   private updateCursor(e: MouseEvent): void {
     const { x, y } = this.pos(e);
     const hit = this.hit(x, y);
-    let cursor = 'default';
+    let cursor = !this.onRuler(y) && this.rows()[this.rowAt(y)]?.locked ? 'not-allowed' : 'default';
     if (hit) {
       if (store.tool === 'razor') cursor = 'crosshair';
       else if (hit.fade) cursor = 'pointer';
@@ -286,7 +405,9 @@ class Timeline {
 
   private onWheel(e: WheelEvent): void {
     e.preventDefault();
-    if (e.ctrlKey || e.altKey) {
+    if ((e.ctrlKey || e.altKey) && e.shiftKey) {
+      this.scaleTracks(Math.exp(-(e.deltaY || e.deltaX) * 0.0015), e.clientY);
+    } else if (e.ctrlKey || e.altKey) {
       this.zoomBy(Math.exp(-e.deltaY * 0.0015), this.pos(e).x);
     } else if (e.shiftKey) {
       // Up and down through the tracks when they do not all fit.
@@ -300,7 +421,7 @@ class Timeline {
   /** A double click opens a marker in the ruler, or the nested sequence of a clip. */
   private onDoubleClick(e: MouseEvent): void {
     const { x, y } = this.pos(e);
-    if (y >= RULER_H) {
+    if (!this.onRuler(y)) {
       const nest = this.hit(x, y)?.clip;
       if (nest?.nest) {
         store.select([nest.id]);
@@ -316,7 +437,7 @@ class Timeline {
     if (e.button !== 0) return;
     const { x, y } = this.pos(e);
     const seq = store.seq;
-    if (y < RULER_H) {
+    if (this.onRuler(y)) {
       this.drag = { kind: 'scrub' };
       this.onDrag(e);
       return;
@@ -324,11 +445,16 @@ class Timeline {
     const hit = this.hit(x, y);
     if (!hit) {
       if (!e.shiftKey) store.select([]);
+      const row = this.rows()[this.rowAt(y)];
+      if (row?.locked) toast(t('track.isLocked', { track: this.trackLabel(row) }));
+      this.gap = row ? this.gapAt(row.id, Math.floor(this.frameAt(x))) : null;
+      this.invalidate();
       this.drag = { kind: 'marquee', x0: x, y0: y, x1: x, y1: y, add: e.shiftKey };
       return;
     }
     const { clip } = hit;
     const group = e.altKey ? new Set([clip.id]) : withLinked(seq, [clip.id]);
+    const together = e.altKey ? group : withGrouped(seq, [clip.id]);
 
     if (store.tool === 'razor') {
       const frame = this.snapFrame(Math.round(this.frameAt(x)), seq, new Set());
@@ -356,10 +482,10 @@ class Timeline {
       return;
     }
     if (e.shiftKey) {
-      store.toggle(group);
+      store.toggle(together);
       return;
     }
-    if (!store.selection.has(clip.id)) store.select(group);
+    if (!store.selection.has(clip.id)) store.select(together);
     store.begin();
     this.drag = { kind: 'move', ids: new Set(store.selection), grab: clip.id, x0: x, y0: y, moved: false };
   }
@@ -379,7 +505,7 @@ class Timeline {
     } else if (d.kind === 'move') {
       if (!d.moved && Math.hypot(x - d.x0, y - d.y0) < DRAG_START_PX) return;
       d.moved = true;
-      store.preview((s) => this.applyMove(s, d, x - d.x0, y - d.y0, false));
+      store.preview((s) => this.applyMove(s, d, x - d.x0, y, false));
     } else if (d.kind === 'trim') {
       store.preview((s) => this.applyTrim(s, d, x - d.x0));
     } else if (d.kind === 'fade') {
@@ -403,11 +529,11 @@ class Timeline {
     this.snapLine = null;
     if (d.kind === 'move') {
       if (d.moved) {
-        store.preview((s) => this.applyMove(s, d, x - d.x0, y - d.y0, true));
+        store.preview((s) => this.applyMove(s, d, x - d.x0, y, true));
         store.commit();
       } else {
         store.cancel();
-        if (d.ids.size > 1) store.select(e.altKey ? [d.grab] : withLinked(store.seq, [d.grab]));
+        if (d.ids.size > 1) store.select(e.altKey ? [d.grab] : withGrouped(store.seq, [d.grab]));
       }
     } else if (d.kind === 'trim' || d.kind === 'slip' || d.kind === 'fade') {
       store.commit();
@@ -416,6 +542,8 @@ class Timeline {
   }
 
   private selectMarquee(d: Extract<Drag, { kind: 'marquee' }>): void {
+    // A box that is being dragged is no longer a click on a gap.
+    if (Math.hypot(d.x1 - d.x0, d.y1 - d.y0) < DRAG_START_PX) return;
     const rows = this.rows();
     const f0 = this.frameAt(Math.min(d.x0, d.x1));
     const f1 = this.frameAt(Math.max(d.x0, d.x1));
@@ -427,10 +555,10 @@ class Timeline {
         return row >= r0 && row <= r1 && c.start < f1 && clipEnd(c) > f0;
       })
       .map((c) => c.id);
-    store.select(withLinked(store.seq, ids), d.add);
+    store.select(withGrouped(store.seq, ids), d.add);
   }
 
-  private applyMove(s: Sequence, d: Extract<Drag, { kind: 'move' }>, dx: number, dy: number, final: boolean): void {
+  private applyMove(s: Sequence, d: Extract<Drag, { kind: 'move' }>, dx: number, y: number, final: boolean): void {
     const moving = s.clips.filter((c) => d.ids.has(c.id));
     const grab = clipById(s, d.grab);
     if (!grab || !moving.length) return;
@@ -457,8 +585,16 @@ class Timeline {
     const lanes = tracksOf(s, kind);
     const sameKind = moving.filter((c) => trackById(s, c.track)?.kind === kind);
     const index = (c: Clip) => lanes.findIndex((tr) => tr.id === c.track);
-    let dt = Math.round((kind === 'video' ? -dy : dy) / TRACK_H);
+    // Lanes count away from the line between picture and sound, as V1, V2 and A1, A2 do.
+    const rows = this.rows();
+    const lane = (py: number) => {
+      const row = clamp(this.rowAt(py), 0, rows.length - 1);
+      return kind === 'video' ? lanes.length - 1 - row : row - (rows.length - lanes.length);
+    };
+    const far = Math.abs(y - d.y0) > this.rowHeight(trackById(s, grab.track)!) * 0.4;
+    let dt = far ? lane(y) - lane(d.y0) : 0;
     dt = clamp(dt, -Math.min(...sameKind.map(index)), lanes.length - 1 - Math.max(...sameKind.map(index)));
+    while (dt && sameKind.some((c) => lanes[index(c) + dt].locked)) dt -= Math.sign(dt);
     const target = new Map(sameKind.map((c) => [c.id, lanes[index(c) + dt].id]));
     for (const c of moving) {
       c.start += df;
@@ -554,6 +690,7 @@ class Timeline {
     const seq = store.seq;
     const rows = this.rows();
     const row = rows[clamp(this.rowAt(clientY - r.top), 0, rows.length - 1)];
+    if (row.locked) return null;
     const lane = tracksOf(seq, row.kind).indexOf(row);
     const video = row.kind === 'video' ? lane : 0;
     const audio = row.kind === 'audio' ? lane : Math.min(lane, tracksOf(seq, 'audio').length - 1);
@@ -604,15 +741,23 @@ class Timeline {
     ctx.fillRect(0, 0, w, hgt);
 
     const rows = this.rows(seq);
+    const tops = rows.map((_, i) => this.rowTop(i, rows));
     rows.forEach((track, i) => {
-      const y = RULER_H + i * TRACK_H;
+      const y = tops[i];
+      const th = this.rowHeight(track);
       ctx.fillStyle = i % 2 ? col.panel : col['panel-2'];
-      ctx.fillRect(0, y, w, TRACK_H);
+      ctx.fillRect(0, y, w, th);
       ctx.fillStyle = col.border;
-      ctx.fillRect(0, y + TRACK_H - 1, w, track.kind === 'video' && rows[i + 1]?.kind === 'audio' ? 2 : 1);
+      ctx.fillRect(0, y + th - 1, w, track.kind === 'video' && rows[i + 1]?.kind === 'audio' ? 2 : 1);
     });
 
-    this.drawRuler(seq);
+    if (this.gap) {
+      const row = rows.findIndex((track) => track.id === this.gap!.track);
+      ctx.fillStyle = col.accent;
+      ctx.globalAlpha = 0.3;
+      if (row >= 0) ctx.fillRect(this.gap.a * ppf - this.scrollX, tops[row] + 2, (this.gap.b - this.gap.a) * ppf, this.rowHeight(rows[row]) - 5);
+      ctx.globalAlpha = 1;
+    }
 
     ctx.font = '11px system-ui, sans-serif';
     ctx.textBaseline = 'middle';
@@ -622,14 +767,20 @@ class Timeline {
       const x = clip.start * ppf - this.scrollX;
       const cw = clip.len * ppf;
       if (x > w || x + cw < 0) continue;
-      this.drawClip(clip, rows[row], x, RULER_H + row * TRACK_H + 3, cw, TRACK_H - 7);
+      {
+        const thin = this.rowHeight(rows[row]) < DETAIL_H;
+        this.drawClip(clip, rows[row], x, tops[row] + (thin ? 1 : 3), cw, this.rowHeight(rows[row]) - (thin ? 3 : 7));
+      }
     }
+    rows.forEach((track, i) => {
+      if (track.locked) this.hatch(0, tops[i], w, this.rowHeight(track) - 1);
+    });
 
     if (this.ghost) {
       ctx.fillStyle = col.accent;
       ctx.globalAlpha = 0.35;
       for (const row of this.ghost.rows) {
-        ctx.fillRect(this.ghost.frame * ppf - this.scrollX, RULER_H + row * TRACK_H + 3, this.ghost.len * ppf, TRACK_H - 7);
+        ctx.fillRect(this.ghost.frame * ppf - this.scrollX, tops[row] + 2, this.ghost.len * ppf, this.rowHeight(rows[row]) - 5);
       }
       ctx.globalAlpha = 1;
     }
@@ -653,6 +804,16 @@ class Timeline {
       ctx.setLineDash([]);
     }
 
+    const top = this.body.scrollTop;
+    ctx.save();
+    ctx.translate(0, top);
+    this.drawRuler(seq);
+    ctx.restore();
+
+    this.barFill.style.width = `${Math.max(seqEnd(seq) * ppf + w * 0.4, this.scrollX + w)}px`;
+    if (Math.abs(this.bar.scrollLeft - this.scrollX) >= 1) this.bar.scrollLeft = this.scrollX;
+    this.barAt = this.bar.scrollLeft;
+
     const px = Math.round(player.frame * ppf - this.scrollX) + 0.5;
     ctx.strokeStyle = col.accent;
     ctx.fillStyle = col.accent;
@@ -663,13 +824,32 @@ class Timeline {
     ctx.stroke();
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(px - 6, 0);
-    ctx.lineTo(px + 6, 0);
-    ctx.lineTo(px + 6, 8);
-    ctx.lineTo(px, 14);
-    ctx.lineTo(px - 6, 8);
+    ctx.moveTo(px - 6, top);
+    ctx.lineTo(px + 6, top);
+    ctx.lineTo(px + 6, top + 8);
+    ctx.lineTo(px, top + 14);
+    ctx.lineTo(px - 6, top + 8);
     ctx.closePath();
     ctx.fill();
+  }
+
+  /** Slanted lines over a locked track, a dark and a light one so they show on any clip colour. */
+  private hatch(x: number, y: number, w: number, hgt: number): void {
+    const { ctx } = this;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, hgt);
+    ctx.clip();
+    for (const [shift, colour] of [[0, 'rgba(0,0,0,0.45)'], [1.5, 'rgba(160,160,160,0.35)']] as const) {
+      ctx.strokeStyle = colour;
+      ctx.beginPath();
+      for (let i = x - hgt + shift; i < x + w; i += 10) {
+        ctx.moveTo(i, y + hgt);
+        ctx.lineTo(i + hgt, y);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   private drawRuler(seq: Sequence): void {
@@ -734,12 +914,14 @@ class Timeline {
     const x0 = Math.max(x, -4);
     const x1 = Math.min(x + w, this.width + 4);
     const step = stepOf(clip);
+    const off = isOff(seq, track);
+    const detail = hgt > COLLAPSED_H;
 
     ctx.save();
     ctx.beginPath();
     ctx.roundRect(x + 0.5, y, Math.max(1, w - 1), hgt, 4);
     ctx.fillStyle = broken ? col.danger : col[`clip-${kind}`];
-    ctx.globalAlpha = track.muted ? 0.4 : selected ? 1 : 0.82;
+    ctx.globalAlpha = off ? 0.4 : selected ? 1 : 0.82;
     ctx.fill();
     ctx.clip();
 
@@ -754,7 +936,7 @@ class Timeline {
       const mid = y + hgt / 2;
       const level = envelope(seq, clip);
       ctx.strokeStyle = 'rgba(255,255,255,0.75)';
-      ctx.globalAlpha = track.muted ? 0.4 : 1;
+      ctx.globalAlpha = off ? 0.4 : 1;
       ctx.beginPath();
       const frameAt = (px: number) => (px + this.scrollX) / ppf;
       const bucketAt = (px: number) => Math.floor((((frameAt(px) - clip.start) * step + clip.offset) / seq.fps) * PEAKS_PER_SEC);
@@ -784,7 +966,8 @@ class Timeline {
       ctx.fillText(label, textX, y + 10);
     }
     ctx.fillStyle = '#fff';
-    for (const f of keyFrames(clip)) {
+    if (clip.group && w > 6) ctx.fillRect(x0, y + hgt - 2.5, x1 - x0, 2.5);
+    if (detail) for (const f of keyFrames(clip)) {
       if (f < 0 || f >= clip.len) continue;
       const kx = x + (f + 0.5) * ppf;
       const ky = y + hgt - 6;
@@ -818,7 +1001,7 @@ class Timeline {
     if (head) ramp(head.a, head.b, true);
     if (tail && !tail.other) ramp(tail.a, tail.b, false);
 
-    if (kind === 'audio' && w >= FADE_MIN_CLIP_PX) {
+    if (kind === 'audio' && w >= FADE_MIN_CLIP_PX && detail) {
       const xi = x + clip.fadeIn * ppf;
       const xo = x + w - clip.fadeOut * ppf;
       ctx.strokeStyle = 'rgba(255,255,255,0.9)';
