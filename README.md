@@ -20,10 +20,6 @@
   <a href="LICENSE"><img alt="License: PolyForm Shield 1.0.0" src="https://img.shields.io/badge/license-PolyForm%20Shield-blue"></a>
 </p>
 
-> **The download is still version 0.2.1.** This page describes version 0.5.1, which isn't published yet. What came after
-> 0.2.1 is listed under [What it does today](#what-it-does-today-and-what-comes-next). To use it now, [build Kesit from
-> the code](#help-and-contributing).
-
 ![Kesit in dark mode: media on the left, the preview with a title and a subtitle in the middle, the inspector on the right, and a timeline with named tracks for subtitles, titles, shots, voice, music and effects](docs/screenshot-dark.png)
 
 ## Edit video without the weight. For free.
