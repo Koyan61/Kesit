@@ -66,6 +66,7 @@ class Timeline {
   private ctx = this.canvas.getContext('2d')!;
   private headers: HTMLElement = document.createElement('div');
   private toolbar: HTMLElement = document.createElement('div');
+  private corner: HTMLElement = document.createElement('div');
   private timecode: HTMLElement = document.createElement('span');
   private width = 0;
   private height = 0;
@@ -111,6 +112,9 @@ class Timeline {
   build(): HTMLElement {
     this.toolbar = h('div', { class: 'timeline-toolbar' });
     this.headers = h('div', { class: 'track-headers' });
+    this.corner = h('div', { class: 'ruler-corner' },
+      h('div', { class: 'group' }, this.command('view.tracksCollapse', 'collapseAll'), this.command('view.tracksShorter', 'shorter'), this.command('view.tracksTaller', 'taller'), this.command('view.tracksFit', 'tracksFit')),
+      h('div', { class: 'group' }, this.command('view.zoomOut', 'zoomOut'), this.command('view.zoomIn', 'zoomIn'), this.command('view.zoomFit', 'zoomFit')));
     this.timecode = h('span', { class: 'timecode' }, formatTimecode(player.frame, store.seq.fps));
     this.renderToolbar();
     this.renderHeaders();
@@ -137,27 +141,27 @@ class Timeline {
     this.invalidate();
   }
 
+  private command(id: string, iconName: IconName, cls = ''): HTMLButtonElement {
+    return button({ icon: iconName, label: t(`cmd.${id}`), title: `${t(`cmd.${id}`)} (${hint(id)})`, class: cls, onClick: () => run(id) });
+  }
+
   private renderToolbar(): void {
     const tool = (id: Tool, iconName: IconName) => button({
       icon: iconName, label: t(`cmd.tool.${id}`), title: `${t(`cmd.tool.${id}`)} (${hint(`tool.${id}`)})`,
       class: store.tool === id ? 'active' : '', onClick: () => store.setTool(id),
     });
-    const cmd = (id: string, iconName: IconName, cls = '') => button({
-      icon: iconName, label: t(`cmd.${id}`), title: `${t(`cmd.${id}`)} (${hint(id)})`, class: cls, onClick: () => run(id),
-    });
+    const cmd = this.command;
     const inside = store.openNests.length > 0;
     this.toolbar.replaceChildren(
       this.timecode,
       ...(inside ? [h('div', { class: 'group' }, cmd('seq.back', 'back'), h('span', { class: 'nest-name' }, store.seq.name ?? ''))] : []),
-      h('div', { class: 'group' }, tool('select', 'select'), tool('razor', 'razor'), tool('ripple', 'ripple'), tool('roll', 'roll'), tool('slip', 'slip')),
+      h('div', { class: 'group tools' }, tool('select', 'select'), tool('razor', 'razor'), tool('ripple', 'ripple'), tool('roll', 'roll'), tool('slip', 'slip')),
       h('div', { class: 'group' }, cmd('view.snap', 'snap', settings.snapping ? 'active' : ''), cmd('edit.split', 'split'), cmd('marker.add', 'marker')),
       h('div', { class: 'group' }, cmd('clip.addTitle', 'title'), cmd('subs.add', 'subtitles'), cmd('clip.addAdjustment', 'adjust'), cmd('clip.group', 'group'), cmd('clip.nest', 'nest'), cmd('clip.videoTransition', 'transition')),
       h('div', { class: 'spacer' }),
       h('div', { class: 'group' },
         button({ icon: 'plus', label: t('timeline.addVideo'), onClick: () => run('track.addVideo') }),
         button({ icon: 'plus', label: t('timeline.addAudio'), onClick: () => run('track.addAudio') })),
-      h('div', { class: 'group' }, cmd('view.tracksCollapse', 'collapseAll'), cmd('view.tracksShorter', 'shorter'), cmd('view.tracksTaller', 'taller'), cmd('view.tracksFit', 'zoomFit')),
-      h('div', { class: 'group' }, cmd('view.zoomOut', 'zoomOut'), cmd('view.zoomIn', 'zoomIn'), cmd('view.zoomFit', 'zoomFit')),
     );
   }
 
@@ -179,7 +183,7 @@ class Timeline {
 
   private renderHeaders(): void {
     const { tracks } = store.seq;
-    this.headers.replaceChildren(h('div', { class: 'ruler-corner' }), ...this.rows().map((track) => {
+    this.headers.replaceChildren(this.corner, ...this.rows().map((track) => {
       const video = track.kind === 'video';
       const change = (fn: (tr: Track, s: Sequence) => void) => store.edit((s) => {
         const tr = trackById(s, track.id);

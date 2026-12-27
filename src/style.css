@@ -287,7 +287,14 @@ h4 {
   }
 }
 
-@media (max-width: 1280px) {
+/* The toolbar stays on one row: first the tools lose their words, then every button. */
+@media (max-width: 1620px) {
+  .timeline-toolbar .tools .btn span {
+    display: none;
+  }
+}
+
+@media (max-width: 1400px) {
   .timeline-toolbar .btn span {
     display: none;
   }
@@ -599,9 +606,32 @@ select:focus-visible,
   position: sticky;
   z-index: 1;
   top: 0;
-  background: var(--panel);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   height: 26px;
+  padding: 0 4px;
   border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.ruler-corner .group {
+  gap: 0;
+}
+
+.ruler-corner .btn {
+  height: 22px;
+  padding: 0 3px;
+}
+
+.ruler-corner .icon {
+  width: 15px;
+  height: 15px;
+}
+
+/* Too narrow for words; the names are in the tooltips and in the menu. */
+.ruler-corner .btn span {
+  display: none;
 }
 
 .track-header {

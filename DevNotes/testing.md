@@ -151,3 +151,11 @@ Dev builds expose `window.kesit`; a release build does not, so the scripts canno
 - Publish only what `node tools/release.mjs` builds. A plain `tauri build` leaves the user folder in the file (181 library
   paths in 0.2.1 to 0.5.1); the script shortens them and fails when the finished file still has one.
 - `qa-cli.mjs` all passed, Life good animated exports the same as in 0.5.0, and the Desktop shortcut leaves one window.
+
+## 0.5.3: buttons over the track names
+
+- The row of new track buttons was clutter (user feedback), and the corner beside the ruler was empty. Collapse, height, fit
+  and zoom are icons there now (`corner` in `timeline.ts`); their hidden words stay for the checks and the tooltips.
+- Width the toolbar needs with all words: about 1510 px in English, 1610 in Turkish. Up to 1620 px the tools lose their words,
+  up to 1400 all buttons do. Measured at eight widths from 900 to 1920 in both languages: always one row.
+- `qa.mjs` tracks (41), edit, keys, panels, more, markers, subs, nest and sound passed, `check.mjs` 328 of 328.

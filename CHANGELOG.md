@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.3
+
+- The buttons for track height, collapsing and zoom are icons over the track names now, which frees a row for the preview
+  and the tracks. Their names are in the tooltips.
+- The timeline toolbar stays on one row at every window width: in a narrower window the buttons show only their icons.
+
 ## 0.5.2
 
 - The program file no longer contains folder names from the computer it was built on. Nothing else changed.

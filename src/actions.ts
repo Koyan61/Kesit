@@ -633,7 +633,7 @@ export function registerCommands(): void {
     c('view.zoomFit', 'view', 'zoomFit', 'Backslash', () => timeline.zoomFit()),
     c('view.tracksTaller', 'view', 'taller', 'Shift+Equal', () => timeline.scaleTracks(1.25)),
     c('view.tracksShorter', 'view', 'shorter', 'Shift+Minus', () => timeline.scaleTracks(1 / 1.25)),
-    c('view.tracksFit', 'view', 'zoomFit', 'Shift+Backslash', () => timeline.fitTracks()),
+    c('view.tracksFit', 'view', 'tracksFit', 'Shift+Backslash', () => timeline.fitTracks()),
     c('view.tracksCollapse', 'view', 'collapseAll', 'Shift+KeyC', toggleAllTracks),
     c('view.scopes', 'view', 'scopes', '', () => {
       scopes.toggle();

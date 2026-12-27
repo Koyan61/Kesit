@@ -1,8 +1,8 @@
 import {
   Activity, Aperture, ArrowDown, ArrowUp, ArrowLeft, ArrowLeftRight, AudioLines, Bookmark, Captions, BetweenVerticalStart, Blend, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsLeftRightEllipsis,
   Clapperboard, ClipboardPaste, FoldVertical, Headphones, ListCollapse, Lock, LockOpen, Pencil, UnfoldVertical, Ungroup, ClipboardPlus, Combine, Copy, Crop, Crosshair, Diamond, Ellipsis, Eye, EyeOff, FilePlus2, FileVideo2, FileUp, Film, Focus, FoldHorizontal, FolderOpen,
-  FolderSearch, Gauge, Group, Image, Images, Import, Info, Keyboard, Languages, Layers, Link2, Magnet, Maximize2, Menu, MousePointer2,
-  Move, Music, Paintbrush, Palette, Pause, Pipette, Play, Plus, Redo2, Rewind, RotateCcw, Save, SaveAll, Scissors, Settings, SkipBack,
+  FolderSearch, Gauge, Group, Image, Images, Import, Info, Keyboard, Languages, Layers, Link2, Magnet, Menu, MousePointer2,
+  Move, MoveHorizontal, MoveVertical, Music, Paintbrush, Palette, Pause, Pipette, Play, Plus, Redo2, Rewind, RotateCcw, Save, SaveAll, Scissors, Settings, SkipBack,
   SkipForward, SlidersHorizontal, SlidersVertical, Snowflake, Spline, SquareDashed, SquareSplitHorizontal, StepBack, StepForward, Trash2, TrendingDown, TriangleAlert, Type,
   Undo2, UnfoldHorizontal, Unlink2, Volume2, VolumeX, X, ZoomIn, ZoomOut, createElement,
 } from 'lucide';
@@ -12,7 +12,7 @@ const ICONS = {
   menu: Menu, new: FilePlus2, open: FolderOpen, save: Save, saveAs: SaveAll, import: Import, sequence: Images,
   export: FileVideo2, settings: Settings, undo: Undo2, redo: Redo2, play: Play, pause: Pause, toStart: SkipBack,
   toEnd: SkipForward, stepBack: StepBack, stepForward: StepForward, select: MousePointer2, razor: Scissors,
-  ripple: FoldHorizontal, slip: ArrowLeftRight, snap: Magnet, zoomIn: ZoomIn, zoomOut: ZoomOut, zoomFit: Maximize2,
+  ripple: FoldHorizontal, slip: ArrowLeftRight, snap: Magnet, zoomIn: ZoomIn, zoomOut: ZoomOut, zoomFit: MoveHorizontal, tracksFit: MoveVertical,
   film: Film, music: Music, image: Image, eye: Eye, eyeOff: EyeOff, volume: Volume2, volumeOff: VolumeX, plus: Plus,
   trash: Trash2, info: Info, language: Languages, keyboard: Keyboard, palette: Palette, reset: RotateCcw, close: X,
   check: Check, link: Link2, unlink: Unlink2, split: SquareSplitHorizontal, copy: Copy, paste: ClipboardPaste,

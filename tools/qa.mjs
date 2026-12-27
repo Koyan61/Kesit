@@ -1106,7 +1106,7 @@ Object.assign(scenarios, {
     await app.type('First line');
     await key('Tab');
     check('Ctrl+Alt+C adds a two-second subtitle at the playhead with the cursor in its text', focus === 'title.text' && same(await subs(), [[30, 60, 'First line']]), `${focus} ${JSON.stringify(await subs())}`);
-    const labels = await q("return [...document.querySelectorAll('.track-header .btn span')].map((s) => s.textContent);");
+    const labels = await q("return [...document.querySelectorAll('.track-header .name span')].map((s) => s.textContent);");
     check('the subtitle track sits on top and is named CC', labels[0] === 'CC' && labels.includes('V1') && labels.includes('V2'), labels);
     await q('K.store.select([]); K.player.seek(0);');
     await key('Ctrl+KeyT');
@@ -1310,6 +1310,25 @@ Object.assign(scenarios, {
     const box = await q("const r = document.querySelector('.timeline-body').getBoundingClientRect(); return [r.left + 176, r.top, K.timeline.pxPerFrame, K.timeline.scrollX];");
     await click(box[0] + 45 * box[2] - box[3], box[1] + 12);
     check('the ruler stays in reach when the tracks are scrolled', await q('return K.player.frame;') === 45, await q('return K.player.frame;'));
+    await clickOn('.ruler-corner .btn', 'Shorter tracks');
+    check('the buttons over the track names stay in reach too', (await heights())[0] === 160, await heights());
+    await clickOn('.ruler-corner .btn', 'Taller tracks');
+    const taller = (await heights())[0];
+    await clickOn('.ruler-corner .btn', 'Collapse all');
+    const closed = await heights();
+    await clickOn('.ruler-corner .btn', 'Collapse all');
+    await clickOn('.ruler-corner .btn', 'Fit tracks');
+    const fitted = await q("const b = document.querySelector('.timeline-body'); return b.scrollHeight - b.clientHeight;");
+    check('they make tracks taller, collapse and open them, and fit them', taller === 200 && same(closed, [20, 20, 20, 20]) && (await heights())[0] > 20 && fitted <= 1, [taller, closed, await heights(), fitted]);
+    const zoom = () => q('return K.timeline.pxPerFrame;');
+    const zooms = [await zoom()];
+    for (const name of ['Zoom in', 'Zoom out', 'Zoom out', 'Fit']) {
+      await clickOn('.ruler-corner .btn', name);
+      zooms.push(await zoom());
+    }
+    check('they zoom in, zoom out and fit the timeline', zooms[1] > zooms[0] && zooms[3] < zooms[2] && zooms[2] < zooms[1] && zooms[4] !== zooms[3], zooms);
+    const rows = await q("return new Set([...document.querySelectorAll('.timeline-toolbar .btn')].map((b) => b.offsetTop)).size;");
+    check('the toolbar is one row', rows === 1, rows);
     await q('K.timeline.setTrackHeight(54);');
 
     await header('a1', 'Solo: only this track');
