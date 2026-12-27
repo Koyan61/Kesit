@@ -29,8 +29,8 @@ function keyInfo(code) {
   return { vk: VK[code] ?? 0, key: KEY_TEXT[code] ?? code, text: KEY_TEXT[code] };
 }
 
-export async function connect() {
-  const targets = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json();
+export async function connect(port = PORT) {
+  const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
   const page = targets.find((t) => t.type === 'page');
   if (!page) throw new Error('no page target');
   const ws = new WebSocket(page.webSocketDebuggerUrl);

@@ -1,5 +1,5 @@
 // Checks how the built program starts: the command-line export with its exit codes and log, opening a project from
-// Windows and the single window. Works on copies and a profile of its own.
+// Windows, the single window and what closing it does to an autosave. Works on copies and a profile of its own.
 //   node --experimental-websocket tools/qa-cli.mjs [path to kesit.exe]
 // Needs a release build and the clips that tools/check.mjs makes.
 import { execFileSync, spawn } from 'node:child_process';
@@ -29,6 +29,16 @@ const start = (args, extra = {}) => {
   const done = new Promise((r) => child.on('exit', (code) => r({ code, text })));
   return { child, done };
 };
+const windowDo = (child, what) => new Promise((r) => spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', `${ROOT}/tools/window.ps1`, child.pid, what]).on('exit', r));
+/** Starts the program with a window on the second screen and connects to its page. */
+async function open(args, port, profile) {
+  const app = start(args, { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`, WEBVIEW2_USER_DATA_FOLDER: profile });
+  void windowDo(app.child, 'park');
+  const { connect } = await import('./cdp.mjs');
+  let page;
+  for (let i = 0; i < 60 && !page; i++) { await sleep(300); page = await connect(port).catch(() => null); }
+  return { ...app, page };
+}
 const run = (...args) => start(args, { WEBVIEW2_USER_DATA_FOLDER: `${DIR}/export-profile` }).done;
 
 function project(name, media, clips, extra = {}) {
@@ -70,12 +80,9 @@ async function timeCap() {
 }
 
 async function oneWindow() {
-  process.env.CDP_PORT = PORT;
-  const { connect } = await import('./cdp.mjs');
   const second = project('second', [`${MEDIA}/red.mp4`], both);
-  const first = start([good], { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` });
-  let page;
-  for (let i = 0; i < 60 && !page; i++) { await sleep(300); page = await connect().catch(() => null); }
+  const first = await open([good], PORT, env.WEBVIEW2_USER_DATA_FOLDER);
+  const { page } = first;
   const title = async (part) => {
     for (let i = 0; i < 40; i++) { if ((await page.ev('return document.title;')).includes(part)) return true; await sleep(150); }
     return false;
@@ -100,7 +107,54 @@ async function oneWindow() {
   await first.done;
 }
 
-const parts = { export: exportsWork, time: timeCap, window: oneWindow };
+/** An autosave left by a crash goes away only when it was restored or deleted on purpose. */
+async function autosaves() {
+  const UNTITLED = `${process.env.APPDATA}/com.bakkal.kesit/untitled.kesit.autosave`;
+  const untitled = existsSync(UNTITLED) && readFileSync(UNTITLED, 'utf8');
+  const one = async (name, port, leftover, steps, kept, saved = false) => {
+    const file = project(name, [`${MEDIA}/pattern.mp4`], both);
+    const backup = `${file}.autosave`;
+    const before = readFileSync(file, 'utf8');
+    if (leftover) writeFileSync(backup, before.replace('"start":0', '"start":30'));
+    const { page, child, done } = await open([file], port, `${DIR}/profile-${name}`);
+    const asked = async (n) => {
+      for (let i = 0; i < 60; i++) { if (await page.ev("return document.querySelectorAll('dialog[open]').length;") === n) return; await sleep(150); }
+      throw new Error(`${name}: expected ${n} open questions`);
+    };
+    const answer = (n) => page.ev(`document.querySelectorAll('dialog[open] footer button')[${n}].click();`);
+    const close = () => windowDo(child, 'close');
+    await steps({ page, asked, answer, close, backup });
+    const ended = await Promise.race([done.then(() => true), sleep(8000).then(() => false)]);
+    page.close();
+    if (!ended) child.kill();
+    check(`autosave, ${name}: ${kept ? 'kept' : 'removed'}, and the window closes`, ended && existsSync(backup) === kept && (readFileSync(file, 'utf8') !== before) === saved, [ended, existsSync(backup)]);
+  };
+  const write = async (a) => {
+    for (let i = 0; i < 60 && !(await a.page.ev("return document.title.includes('written') && !!document.querySelector('.track-header .name');")); i++) await sleep(200);
+    await a.page.click(...(await a.page.ev("const r = document.querySelector('.track-header .name').getBoundingClientRect(); return [r.left + 9, r.top + 9];")));
+    for (let i = 0; i < 80 && !existsSync(a.backup); i++) await sleep(500);
+    if (!existsSync(a.backup)) throw new Error('no autosave was written');
+  };
+  await Promise.all([
+    one('closed at the question', 9353, true, async (a) => { await a.asked(1); await a.close(); }, true),
+    one('question dismissed', 9354, true, async (a) => { await a.asked(1); await a.page.key('Escape'); await a.asked(0); await sleep(800); await a.close(); }, true),
+    one('deleted at the question', 9355, true, async (a) => { await a.asked(1); await a.answer(0); await a.asked(0); await sleep(800); await a.close(); }, false),
+    one('restored, then discarded', 9356, true, async (a) => { await a.asked(1); await a.answer(1); await a.asked(0); await sleep(800); await a.close(); await a.asked(1); await a.answer(1); }, false),
+    one('written in this session, then discarded', 9357, false, async (a) => {
+      await write(a);
+      await a.close(); await a.asked(1); await a.answer(1);
+    }, false),
+    one('written in this session, then saved', 9358, false, async (a) => {
+      await write(a);
+      await a.page.key('Ctrl+KeyS'); await sleep(1000);
+      if (existsSync(a.backup)) throw new Error('the autosave is still there after saving');
+      await a.close();
+    }, false, true),
+  ]);
+  check('autosave: the one of an unsaved project is left alone', !untitled || (existsSync(UNTITLED) && readFileSync(UNTITLED, 'utf8') === untitled), untitled ? '' : 'there was none');
+}
+
+const parts = { export: exportsWork, time: timeCap, window: oneWindow, autosave: autosaves };
 const wanted = process.argv.slice(3);
 await Promise.all(Object.entries(parts).filter(([n]) => !wanted.length || wanted.includes(n)).map(([n, f]) => f().catch((e) => check(`${n}: ran to the end`, false, e.message))));
 console.log(failed ? `${failed} failed` : 'all passed');

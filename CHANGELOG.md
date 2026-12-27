@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1
+
+- Fixed: closing the window deleted an autosave from an earlier session that had not been restored yet. It is now kept
+  until you restore it or delete it.
+
 ## 0.5.0
 
 **Making the video**

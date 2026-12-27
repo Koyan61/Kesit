@@ -132,3 +132,13 @@ Dev builds expose `window.kesit`; a release build does not, so the scripts canno
 - Closing the window while "Restore autosave" is open deletes that autosave (`confirmClose` removes the file without
   looking at the question). Same in 0.2.1 and 0.4.0. Test runs must keep a copy of
   `%APPDATA%\com.bakkal.kesit\untitled.kesit.autosave`.
+
+## Autosave fix (0.5.1)
+
+- `confirmClose` deleted whatever autosave belonged to the open project, so one that was never answered, was dismissed
+  with Escape, or belonged to an untitled project that was not even asked about was lost on a normal close.
+  `ownAutosaves` in `actions.ts` now lists the files this session wrote or restored, and only those are removed.
+- `qa-cli.mjs autosave` closes real windows through `window.ps1` (test windows go to the second screen). 0.5.0 fails
+  "question dismissed"; running it on 0.5.0 or older also deletes the untitled autosave, so keep a copy first.
+- Left as it is: an autosave that was dismissed is overwritten once new unsaved work of the same project (or a new
+  untitled one) is 30 seconds old.

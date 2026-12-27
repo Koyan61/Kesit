@@ -32,6 +32,13 @@ async function autosaveFile(): Promise<string | null> {
   return store.path ? `${store.path}.autosave` : await autosavePath();
 }
 
+/** Autosaves this session wrote or restored. Any other one may be the only copy of someone's work. */
+const ownAutosaves = new Set<string>();
+
+async function removeAutosave(file: string | null): Promise<void> {
+  if (file && ownAutosaves.delete(file)) await removeFile(file).catch(() => {});
+}
+
 let discardQuestion: Promise<boolean> | null = null;
 
 /**
@@ -56,7 +63,8 @@ function confirmDiscard(): Promise<boolean> {
 }
 
 /** Offers an autosave left by a crash. Closing the question without an answer keeps the file for next time. */
-function askRestore(): Promise<'restore' | 'discard' | null> {
+function askRestore(file: string): Promise<'restore' | 'discard' | null> {
+  ownAutosaves.delete(file);
   return choiceDialog(t('confirm.restoreTitle'), t('confirm.restore'), [
     { id: 'discard', label: t('confirm.restoreNo'), icon: 'trash' },
     { id: 'restore', label: t('confirm.restoreYes'), icon: 'check', primary: true },
@@ -71,7 +79,11 @@ export function parseProject(text: string): Project {
 
 async function loadProject(text: string, path: string | null, dirty = false): Promise<void> {
   store.load(parseProject(text), path);
-  if (dirty) store.touch();
+  if (dirty) {
+    store.touch();
+    const file = await autosaveFile();
+    if (file) ownAutosaves.add(file);
+  }
   if (path) setSetting('lastProject', path);
   await media.restore();
 }
@@ -80,7 +92,7 @@ async function loadProject(text: string, path: string | null, dirty = false): Pr
 export async function openProjectPath(path: string): Promise<void> {
   const backup = `${path}.autosave`;
   if (await fileExists(backup)) {
-    const answer = await askRestore();
+    const answer = await askRestore(backup);
     if (answer === 'restore') {
       await loadProject(await readText(backup), path, true);
       return;
@@ -142,7 +154,7 @@ export async function saveProject(saveAs = false): Promise<boolean> {
     }
     const old = await autosaveFile();
     await writeText(path, JSON.stringify(store.project));
-    if (old) await removeFile(old).catch(() => {});
+    await removeAutosave(old);
     store.markSaved(isTauri ? path : null);
     if (isTauri) setSetting('lastProject', path);
     toast(t('project.saved'), 'info', { label: t('cmd.file.export'), icon: 'export', run: openExportDialog });
@@ -156,7 +168,9 @@ export async function saveProject(saveAs = false): Promise<boolean> {
 async function autosave(): Promise<void> {
   if (!store.dirty) return;
   const file = await autosaveFile();
-  if (file) await writeText(file, JSON.stringify(store.project)).catch(() => {});
+  if (!file) return;
+  ownAutosaves.add(file);
+  await writeText(file, JSON.stringify(store.project)).catch(() => {});
 }
 
 export async function importPicked(picked: Picked[]): Promise<void> {
@@ -669,7 +683,7 @@ export async function restoreSession(): Promise<void> {
     }
     const backup = await autosavePath();
     if (backup && (await fileExists(backup))) {
-      const answer = await askRestore();
+      const answer = await askRestore(backup);
       if (answer === 'restore') await loadProject(await readText(backup), null, true);
       else if (answer === 'discard') await removeFile(backup).catch(() => {});
     }
@@ -685,7 +699,6 @@ export function startAutosave(): void {
 /** Asked when the window is closing. Returns false to keep it open. */
 export async function confirmClose(): Promise<boolean> {
   if (!(await confirmDiscard())) return false;
-  const file = await autosaveFile();
-  if (file) await removeFile(file).catch(() => {});
+  await removeAutosave(await autosaveFile());
   return true;
 }
