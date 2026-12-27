@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.2
+
+- The program file no longer contains folder names from the computer it was built on. Nothing else changed.
+
 ## 0.5.1
 
 - Fixed: closing the window deleted an autosave from an earlier session that had not been restored yet. It is now kept

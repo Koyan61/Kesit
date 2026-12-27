@@ -145,3 +145,9 @@ Dev builds expose `window.kesit`; a release build does not, so the scripts canno
 - Release build of 0.5.1: `qa-cli.mjs` all passed. Life good animated exports the same frames and sound as in 0.5.0. Three
   starts from the Desktop shortcut leave one window, and closing it at the question for an untitled project keeps the
   autosave.
+
+## 0.5.2, release build
+
+- Publish only what `node tools/release.mjs` builds. A plain `tauri build` leaves the user folder in the file (181 library
+  paths in 0.2.1 to 0.5.1); the script shortens them and fails when the finished file still has one.
+- `qa-cli.mjs` all passed, Life good animated exports the same as in 0.5.0, and the Desktop shortcut leaves one window.
