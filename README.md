@@ -20,7 +20,11 @@
   <a href="LICENSE"><img alt="License: PolyForm Shield 1.0.0" src="https://img.shields.io/badge/license-PolyForm%20Shield-blue"></a>
 </p>
 
-![Kesit in dark mode: media on the left, the preview with a title in the middle, the inspector on the right, and a timeline with title, video, image and audio clips](docs/screenshot-dark.png)
+> **The download is still version 0.2.1.** This page describes version 0.5.1, which isn't published yet. What came after
+> 0.2.1 is listed under [What it does today](#what-it-does-today-and-what-comes-next). To use it now, [build Kesit from
+> the code](#help-and-contributing).
+
+![Kesit in dark mode: media on the left, the preview with a title and a subtitle in the middle, the inspector on the right, and a timeline with named tracks for subtitles, titles, shots, voice, music and effects](docs/screenshot-dark.png)
 
 ## Edit video without the weight. For free.
 
@@ -31,10 +35,12 @@ computer.
 | | |
 |---|---|
 | ✂️ **Cut and trim** | Split clips with the razor, drag an edge to trim, roll a cut between two clips, and close gaps in one move. Drop a clip over what is there, or insert it and push the rest along. Clips snap to each other and to the playhead, so cuts land exactly where you want them. |
-| 🎞️ **Layer your tracks** | Stack video, images and sound on as many tracks as you need. Video and its sound stay linked and move together, until you choose to separate them. |
+| 🎞️ **Layer your tracks** | Stack video, images and sound on as many tracks as you need. Video and its sound stay linked and move together, until you choose to separate them. Group any clips, such as a voice line and its words, and they move as one while each can still be trimmed. |
+| 🗂️ **Keep big projects tidy** | Name your tracks, make them taller or shorter, and collapse the ones you don't need right now, or fit them all on the screen. Lock a track so nothing on it changes by accident, or solo it to see or hear it alone. |
+| 🎵 **Close gaps, keep the music** | Click an empty gap and press Delete, and the clips after it move up. Music playing across the gap stays whole. If a gap can't close, Kesit tells you why. |
 | ▶️ **See it as you work** | Smooth real-time preview with sound. Step frame by frame, or shuttle backward and forward with J, K and L, with sound in both directions. |
 | 📥 **Open what you have** | MP4, MOV, WebM, MP3, WAV, PNG and JPG open directly. ProRes, AVI and numbered image sequences from Blender or Unreal Engine are converted for you (with [FFmpeg](https://ffmpeg.org) installed). |
-| 🚀 **Export fast** | Ready-made settings for YouTube 4K, YouTube 1080p and Steam trailers. Your graphics card does the encoding: a 19-second 1080p test timeline exported in under 5 seconds on a mid-range card. |
+| 🚀 **Export fast** | Ready-made settings for YouTube 4K, YouTube 1080p and Steam trailers, and upright ones for Shorts, Reels and TikTok in 1080×1920 and 2160×3840. Your graphics card does the encoding: a 19-second 1080p test timeline exported in under 5 seconds on a mid-range card. |
 | 🎚️ **Adjust every clip** | Size, position, rotation, opacity, crop, blur and volume for each clip, so a logo sits in the corner and the music sits under the voice. |
 | 🔤 **Add titles** | Put text on any video track, with your own font, size, colour, alignment, outline and shadow. |
 | 🔀 **Blend your cuts** | Cross dissolve, dip to black and audio crossfades between clips, each as long as you like. Every sound clip has fade-in and fade-out handles you can drag. |
@@ -46,7 +52,7 @@ computer.
 | 💬 **Subtitles** | Open an `.srt` file or type subtitles yourself. They sit on their own track, and the export can burn them into the picture or write an `.srt` file next to the video. |
 | 🎧 **Shape the sound** | A three-band equaliser and a compressor for each sound clip, and ducking that turns the music down by itself while someone speaks. |
 | 🧩 **Sequences inside sequences** | Turn a group of clips into one clip, use it as often as you like, and double-click it to change what is inside. |
-| 💾 **Keep your work safe** | Undo and redo for every edit. Your project is saved in the background every 30 seconds and comes back after a crash. Closing with unsaved changes asks whether to save first. |
+| 💾 **Keep your work safe** | Undo and redo for every edit. Your project is saved in the background every 30 seconds and comes back after a crash. Closing with unsaved changes asks whether to save first. Double-click a project file to open it. |
 | 🎨 **Made to be comfortable** | Light and dark mode, English and Turkish, and the keyboard shortcuts editors already know. Every shortcut can be changed. |
 
 ## Why Kesit?
@@ -65,15 +71,19 @@ a trailer needs: titles, transitions, keyframes, speed and colour. Version 0.3.0
 made them behave the way professional editors do: roll and insert edits, sound while shuttling, pitch that stays put
 when the speed changes, and many fixes. Version 0.4.0 adds the finishing tools: blend modes, green screen, masks,
 adjustment layers, full colour grading with scopes, markers, subtitles, sound effects and nested sequences.
+Version 0.5.0 makes big projects easier to handle: tracks you can resize, collapse, name, lock and solo, groups, gaps
+that close under music, upright presets and cleaner 4K video. Version 0.5.1 keeps an autosave until you restore it or
+delete it. The details are in the [changelog](CHANGELOG.md).
 
 | ✅ In this version | 🔜 Coming next |
 |---|---|
 | Import, multi-track timeline, cut, trim, ripple, roll, slip and insert | Keyframes for masks, colour and the green screen |
-| Real-time preview with sound | Free-form masks drawn on the picture |
-| Titles, transitions, audio fades and crossfades | Dragging keyframes in time, curved movement |
-| Keyframes, speed, reverse and freeze frames | Track lock and solo, a slide tool |
-| Colour grading, scopes, LUTs, crop and blur | Finding moved media files again |
-| Blend modes, green screen, masks, adjustment layers | Other subtitle formats and styled subtitles |
+| Track height, collapse, names, lock and solo, groups | Free-form masks drawn on the picture |
+| Real-time preview with sound | Dragging keyframes in time, curved movement |
+| Titles, transitions, audio fades and crossfades | A slide tool |
+| Keyframes, speed, reverse and freeze frames | Finding moved media files again |
+| Colour grading, scopes, LUTs, crop and blur | Other subtitle formats and styled subtitles |
+| Blend modes, green screen, masks, adjustment layers | |
 | Markers, subtitles, nested sequences | |
 | Equaliser, compressor and automatic ducking | |
 | MP4 export (H.264 or H.265) with presets | |
@@ -93,7 +103,7 @@ Then, in the program:
 4. Press **Space** to play.
 5. Select a clip to change it in the **Inspector** on the right: size, colour, speed, transitions and more. The
    diamond next to a value adds a keyframe at the playhead.
-6. **Export** (Ctrl+M), pick a preset, and choose where to save the video.
+6. Click **Make video** (Ctrl+M), pick a preset, and choose where to save the video.
 
 ## Keyboard shortcuts
 
@@ -106,7 +116,7 @@ Then, in the program:
 | Previous / next cut | ↑ / ↓ | Slip tool | Y |
 | Mark in / out | I / O | Snap on or off | S |
 | Go to in / out | Shift+I / Shift+O | Zoom in / out / fit | = / - / \ |
-| Clear in / out / both | Ctrl+Shift+I / O / X | Import / export | Ctrl+I / Ctrl+M |
+| Clear in / out / both | Ctrl+Shift+I / O / X | Import / make video | Ctrl+I / Ctrl+M |
 | Split at the playhead / on all tracks | Ctrl+K / Ctrl+Shift+K | Overwrite / insert selected media | . / , |
 | Trim start / end to the playhead | Q / W | Paste / paste as an insert | Ctrl+V / Ctrl+Shift+V |
 | Delete / delete and close the gap | Del or ⌫ / Shift+Del | Link or unlink picture and sound | Ctrl+L |
@@ -115,6 +125,8 @@ Then, in the program:
 | Previous / next keyframe | Alt+← / Alt+→ | Add a marker (again: open it) | M |
 | Next / previous marker | Shift+M / Ctrl+Shift+M | Clear the marker here / all markers | Ctrl+Alt+M / Ctrl+Shift+Alt+M |
 | Add a subtitle | Ctrl+Alt+C | Paste only the look of the copied clip | Ctrl+Alt+V |
+| Taller / shorter tracks | Shift+= / Shift+- | Fit all tracks on the screen | Shift+\ |
+| Collapse or open all tracks | Shift+C | Group or ungroup clips | Ctrl+G |
 
 Shortcuts follow the position of the key, not the letter printed on it, so they are in the same place on every keyboard
 layout. Change any of them in **Settings** (Ctrl+,).
@@ -122,7 +134,8 @@ layout. Change any of them in **Settings** (Ctrl+,).
 **Mouse:** hold Ctrl while trimming to close the gap as you go, hold Alt to move a video clip without its sound,
 Shift+click to select more clips, and hold Ctrl while dropping a file from the Media list to insert it instead of
 overwriting. Scroll to move along the timeline, Ctrl+scroll or Alt+scroll to zoom, Shift+scroll to move up and down
-through the tracks. Drag the white dots at the top corners of a sound clip to fade it in and out. Double-click a
+through the tracks, and Ctrl+Shift+scroll to make the tracks taller or shorter. Click a gap to pick it. Right-click a
+track's name to rename, move or delete the track. Drag the white dots at the top corners of a sound clip to fade it in and out. Double-click a
 marker to name it, and double-click a nested sequence to open it. On a colour wheel, drag the dot and double-click
 to put it back; on a curve, click the line to add a point and double-click a point to remove it.
 
@@ -146,6 +159,13 @@ to put it back; on a curve, click the line to add a point and double-click a poi
 - A freeze frame holds the picture only: the clip's sound plays on, so cut or mute it if you want silence.
 - A mark out (O) includes the frame you are on. In projects from before 0.3.0 it did not, so their marked range ends
   one frame earlier.
+- Music keeps its full length when you close a gap, so it can run on past the last shot. Trim its end if it does.
+- Solo also counts for the finished video: tracks that are off in the preview are off in the video too.
+- A graphics card can't always make very high bitrates. Above 67 Mbps Kesit uses the processor instead, which is
+  slower, and it tells you when a video came out far below the quality you asked for.
+- Kesit can make a video without opening its window, for scripts:
+  `Kesit.exe export "project.kesit" "video.mp4" --size 1080x1920 --mbps 40`. These videos are H.264, with subtitles
+  burned into the picture.
 - A transition between two clips uses a little footage from beyond the cut on each side. Where a clip has none left,
   its first or last frame is held instead.
 - LUT files must be 3D `.cube` files. A project remembers where the file is, like it does for media.
@@ -174,7 +194,7 @@ to put it back; on a curve, click the line to add a point and double-click a poi
 
 Kesit uses [Semantic Versioning](https://semver.org/): **MAJOR.MINOR.PATCH**.
 A new feature raises the middle number (0.**2**.0), a fix the last one (0.1.**1**).
-Your version is shown under **Menu → About**. Every version can be downloaded from
+Your version is shown under **Menu → About**. Published versions can be downloaded from
 **[Releases](https://github.com/Koyan61/Kesit/releases)**.
 
 ## Help and contributing

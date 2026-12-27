@@ -111,4 +111,4 @@ Premiere Pro on purpose is in [quality-pass.md](quality-pass.md); how it is test
 - The Inspector's Reset also resets the sound effects of a sound clip.
 - Nest clips: no speed change, no thumbnails or waveform on the timeline; the nested sequence cannot be opened from
   a list, only through a clip that shows it.
-- The README screenshot still shows 0.3.0.
+- The README screenshot was retaken for 0.5.1, with drawn sample footage (no game footage): 1400x860 at twice the density.
