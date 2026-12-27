@@ -142,3 +142,6 @@ Dev builds expose `window.kesit`; a release build does not, so the scripts canno
   "question dismissed"; running it on 0.5.0 or older also deletes the untitled autosave, so keep a copy first.
 - Left as it is: an autosave that was dismissed is overwritten once new unsaved work of the same project (or a new
   untitled one) is 30 seconds old.
+- Release build of 0.5.1: `qa-cli.mjs` all passed. Life good animated exports the same frames and sound as in 0.5.0. Three
+  starts from the Desktop shortcut leave one window, and closing it at the question for an untitled project keeps the
+  autosave.
