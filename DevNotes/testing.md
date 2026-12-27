@@ -115,3 +115,20 @@ Dev builds expose `window.kesit`; a release build does not, so the scripts canno
   run alone they passed.
 - `qa-cli.mjs`: passed. Six exports in a row, 4 to 9 seconds each, all ended with 0.
 - Double-click: through a temporary `.kesit` registration, four openings of two projects left one window on the last one.
+
+## Runs on 2026-12-27 (0.5.0, release build)
+
+- `qa-cli.mjs`: all passed, the window count included.
+- Life good animated from the command line and from the window: every frame and the sound are identical to the finished
+  video. My GPS gave up: every frame is identical to 0.2.1's export, and the sound differs by -83 dB.
+- 4K upright: 57 Mbps by default, 86 when asked for 100 (72 used to give 1.8).
+- A file saved by 0.5.0 with 51 grouped clips and 11 collapsed tracks opens in 0.2.1 and exports the same frames there.
+- Desktop shortcut started three times: one window, version 0.5.0, and it closes normally.
+- Closing (`CloseMainWindow`), which no script had tried before: closes in under 0.3 s in 0.2.1, 0.4.0 and 0.5.0, also
+  after a move, a resize, sending to the back and with the debugging port open.
+- Open: in runs that used the `offscreen.ps1` helper the process stayed after a close request (`destroy` answers "failed
+  to send message to the webview"), in 0.2.1 and 0.4.0 too. The cause was not found. The same `SetWindowPos` call made
+  directly does not do it. Scripts that use the helper should end the app themselves.
+- Closing the window while "Restore autosave" is open deletes that autosave (`confirmClose` removes the file without
+  looking at the question). Same in 0.2.1 and 0.4.0. Test runs must keep a copy of
+  `%APPDATA%\com.bakkal.kesit\untitled.kesit.autosave`.
