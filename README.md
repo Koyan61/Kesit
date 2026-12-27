@@ -33,6 +33,7 @@ computer.
 | ✂️ **Cut and trim** | Split clips with the razor, drag an edge to trim, roll a cut between two clips, and close gaps in one move. Drop a clip over what is there, or insert it and push the rest along. Clips snap to each other and to the playhead, so cuts land exactly where you want them. |
 | 🎞️ **Layer your tracks** | Stack video, images and sound on as many tracks as you need. Video and its sound stay linked and move together, until you choose to separate them. Group any clips, such as a voice line and its words, and they move as one while each can still be trimmed. |
 | 🗂️ **Keep big projects tidy** | Name your tracks, make them taller or shorter, and collapse the ones you don't need right now, or fit them all on the screen. Lock a track so nothing on it changes by accident, or solo it to see or hear it alone. |
+| 🔍 **Find your place fast** | Scroll over the time bar to zoom in where you point, or drag the zoom slider. Times are short and clear, like 0:07, down to single frames when you zoom in, and markers have a line of their own. |
 | 🎵 **Close gaps, keep the music** | Click an empty gap and press Delete, and the clips after it move up. Music playing across the gap stays whole. If a gap can't close, Kesit tells you why. |
 | ▶️ **See it as you work** | Smooth real-time preview with sound. Step frame by frame, or shuttle backward and forward with J, K and L, with sound in both directions. |
 | 📥 **Open what you have** | MP4, MOV, WebM, MP3, WAV, PNG and JPG open directly. ProRes, AVI and numbered image sequences from Blender or Unreal Engine are converted for you (with [FFmpeg](https://ffmpeg.org) installed). |
@@ -69,12 +70,12 @@ when the speed changes, and many fixes. Version 0.4.0 adds the finishing tools: 
 adjustment layers, full colour grading with scopes, markers, subtitles, sound effects and nested sequences.
 Version 0.5.0 makes big projects easier to handle: tracks you can resize, collapse, name, lock and solo, groups, gaps
 that close under music, upright presets and cleaner 4K video. Version 0.5.1 keeps an autosave until you restore it or
-delete it. The details are in the [changelog](CHANGELOG.md).
+delete it. Version 0.6.0 brings a clearer time bar, easier zooming and a toolbar that takes less room. The details are in the [changelog](CHANGELOG.md).
 
 | ✅ In this version | 🔜 Coming next |
 |---|---|
 | Import, multi-track timeline, cut, trim, ripple, roll, slip and insert | Keyframes for masks, colour and the green screen |
-| Track height, collapse, names, lock and solo, groups | Free-form masks drawn on the picture |
+| Track height, collapse, names, lock and solo, groups, zoom slider | Free-form masks drawn on the picture |
 | Real-time preview with sound | Dragging keyframes in time, curved movement |
 | Titles, transitions, audio fades and crossfades | A slide tool |
 | Keyframes, speed, reverse and freeze frames | Finding moved media files again |
@@ -129,8 +130,9 @@ layout. Change any of them in **Settings** (Ctrl+,).
 
 **Mouse:** hold Ctrl while trimming to close the gap as you go, hold Alt to move a video clip without its sound,
 Shift+click to select more clips, and hold Ctrl while dropping a file from the Media list to insert it instead of
-overwriting. Scroll to move along the timeline, Ctrl+scroll or Alt+scroll to zoom, Shift+scroll to move up and down
-through the tracks, and Ctrl+Shift+scroll to make the tracks taller or shorter. Click a gap to pick it. Right-click a
+overwriting. Scroll over the time bar to zoom in or out where you point, or drag the slider at the bottom left. Over the
+tracks, scroll to move along the timeline, Ctrl+scroll or Alt+scroll to zoom, Shift+scroll to move up and down, and Ctrl+Shift+scroll to make the tracks taller or shorter. The small icons above
+the track names change the track height and the zoom: hover over one to see its name. Click a gap to pick it. Right-click a
 track's name to rename, move or delete the track. Drag the white dots at the top corners of a sound clip to fade it in and out. Double-click a
 marker to name it, and double-click a nested sequence to open it. On a colour wheel, drag the dot and double-click
 to put it back; on a curve, click the line to add a point and double-click a point to remove it.
