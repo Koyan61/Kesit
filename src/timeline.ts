@@ -12,7 +12,9 @@ import { setSetting, settings } from './settings';
 import { Tool, store } from './store';
 import { IconName, button, h, icon, showMenu, toast } from './ui';
 
-const RULER_H = 26;
+/** The times are in the upper part of the ruler, the markers under them. */
+const RULER_H = 36;
+const TIMES_H = 19;
 const MARKER_W = 6;
 const COLLAPSED_H = 20;
 const MIN_TRACK_H = 28;
@@ -27,6 +29,10 @@ const FADE_HANDLE_PX = 7;
 const FADE_MIN_CLIP_PX = 24;
 const MIN_PPF = 0.02;
 const MAX_PPF = 40;
+/** The zoom slider goes from half the zoom that shows everything to single frames. */
+const SLIDER_STEPS = 1000;
+/** Narrowest space for a time in the ruler. */
+const TIME_PX = 64;
 
 type Drag =
   | { kind: 'scrub' }
@@ -51,6 +57,27 @@ interface Ghost {
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
+/** How far apart the times in the ruler are, in frames, and into how many parts the ticks divide that. */
+function rulerStep(fps: number, ppf: number): { step: number; parts: number } {
+  const inSecond = [1, 2, 3, 5, 6, 10, 12, 15, 30].filter((n) => n < fps && fps % n === 0);
+  const frames = inSecond.find((n) => n * ppf >= TIME_PX);
+  if (frames) return { step: frames, parts: [5, 3, 2].find((n) => frames % n === 0) ?? 1 };
+  const seconds = [[1, 2], [2, 4], [5, 5], [10, 5], [30, 3], [60, 6], [120, 4], [300, 5], [600, 5], [1800, 6], [3600, 6]];
+  const [length, parts] = seconds.find(([n]) => n * fps * ppf >= TIME_PX) ?? seconds[seconds.length - 1];
+  return { step: length * fps, parts };
+}
+
+/** A time as people say it: 0:07, 12:30 or 1:02:03. Between two seconds only the frame is given, as in 15f. */
+function shortTime(frame: number, fps: number, both = false): string {
+  const total = Math.floor(frame / fps);
+  const rest = Math.round(frame - total * fps);
+  if (rest && !both) return `${rest}f`;
+  const two = (n: number) => String(n).padStart(2, '0');
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor(total / 60) % 60;
+  return `${hours ? `${hours}:${two(minutes)}` : minutes}:${two(total % 60)}${both ? ` ${rest}f` : ''}`;
+}
+
 class Timeline {
   pxPerFrame = 4;
   scrollX = 0;
@@ -60,6 +87,7 @@ class Timeline {
   private body: HTMLElement = document.createElement('div');
   private bar: HTMLElement = document.createElement('div');
   private barFill: HTMLElement = document.createElement('div');
+  private zoomSlider: HTMLInputElement = document.createElement('input');
   /** Where the bar was last put or found, to tell the user's scrolling from the timeline's own. */
   private barAt = 0;
   private canvas = document.createElement('canvas');
@@ -130,7 +158,17 @@ class Timeline {
         this.invalidate();
       },
     }, this.barFill);
-    return h('section', { class: 'timeline' }, this.toolbar, this.body, this.bar);
+    this.zoomSlider = h('input', {
+      type: 'range', min: 0, max: SLIDER_STEPS, 'aria-label': t('timeline.zoom'),
+      onInput: () => {
+        const [low, high] = this.sliderRange();
+        this.zoomBy((low * (high / low) ** (Number(this.zoomSlider.value) / SLIDER_STEPS)) / this.pxPerFrame);
+      },
+      // The arrow keys go back to moving the playhead.
+      onChange: () => this.zoomSlider.blur(),
+    });
+    return h('section', { class: 'timeline' }, this.toolbar, this.body,
+      h('div', { class: 'timeline-foot' }, h('label', { class: 'zoom-slider', title: t('timeline.zoomHint') }, icon('zoomIn', 13), this.zoomSlider), this.bar));
   }
 
   readColors(): void {
@@ -257,7 +295,7 @@ class Timeline {
   fitTracks(): void {
     const open = this.rows().filter((track) => !track.collapsed);
     const thin = this.rows().length - open.length;
-    if (open.length) this.setTrackHeight((this.body.clientHeight - RULER_H - thin * COLLAPSED_H) / open.length);
+    if (open.length) this.setTrackHeight(Math.floor((this.body.clientHeight - RULER_H - thin * COLLAPSED_H) / open.length));
     this.body.scrollTop = 0;
   }
 
@@ -302,9 +340,18 @@ class Timeline {
     this.invalidate();
   }
 
-  zoomFit(): void {
+  /** The zoom at which the whole sequence is in view. */
+  private fitScale(): number {
     const frames = Math.max(seqEnd(store.seq), store.seq.fps * 10);
-    this.pxPerFrame = clamp((Math.max(200, this.width) - 60) / frames, MIN_PPF, MAX_PPF);
+    return clamp((Math.max(200, this.width) - 60) / frames, MIN_PPF, MAX_PPF);
+  }
+
+  private sliderRange(): [number, number] {
+    return [Math.max(MIN_PPF, this.fitScale() / 2), MAX_PPF];
+  }
+
+  zoomFit(): void {
+    this.pxPerFrame = this.fitScale();
     this.scrollX = 0;
     this.invalidate();
   }
@@ -382,6 +429,7 @@ class Timeline {
       else if (hit.edge) cursor = store.tool === 'roll' ? 'col-resize' : 'ew-resize';
     }
     this.canvas.style.cursor = cursor;
+    this.canvas.title = this.onRuler(y) ? t('timeline.rulerHint') : '';
   }
 
   /** Snaps a frame to nearby clip edges, the playhead and the in/out marks. */
@@ -411,7 +459,7 @@ class Timeline {
     e.preventDefault();
     if ((e.ctrlKey || e.altKey) && e.shiftKey) {
       this.scaleTracks(Math.exp(-(e.deltaY || e.deltaX) * 0.0015), e.clientY);
-    } else if (e.ctrlKey || e.altKey) {
+    } else if (e.ctrlKey || e.altKey || (this.onRuler(this.pos(e).y) && !e.shiftKey && Math.abs(e.deltaY) >= Math.abs(e.deltaX))) {
       this.zoomBy(Math.exp(-e.deltaY * 0.0015), this.pos(e).x);
     } else if (e.shiftKey) {
       // Up and down through the tracks when they do not all fit.
@@ -817,6 +865,8 @@ class Timeline {
     this.barFill.style.width = `${Math.max(seqEnd(seq) * ppf + w * 0.4, this.scrollX + w)}px`;
     if (Math.abs(this.bar.scrollLeft - this.scrollX) >= 1) this.bar.scrollLeft = this.scrollX;
     this.barAt = this.bar.scrollLeft;
+    const [low, high] = this.sliderRange();
+    this.zoomSlider.value = String(Math.round((Math.log(ppf / low) / Math.log(high / low)) * SLIDER_STEPS));
 
     const px = Math.round(player.frame * ppf - this.scrollX) + 0.5;
     ctx.strokeStyle = col.accent;
@@ -835,6 +885,18 @@ class Timeline {
     ctx.lineTo(px - 6, top + 8);
     ctx.closePath();
     ctx.fill();
+    if (d?.kind === 'scrub') {
+      const text = shortTime(player.frame, Math.max(1, Math.round(seq.fps)), true);
+      ctx.font = '600 11px system-ui, sans-serif';
+      const wide = ctx.measureText(text).width + 12;
+      const left = px + 9 + wide > w ? px - 9 - wide : px + 9;
+      ctx.beginPath();
+      ctx.roundRect(left, top + 1, wide, TIMES_H - 2, 4);
+      ctx.fill();
+      ctx.fillStyle = '#1b1108';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, left + 6, top + TIMES_H / 2 + 0.5);
+    }
   }
 
   /** Slanted lines over a locked track, a dark and a light one so they show on any clip colour. */
@@ -870,27 +932,32 @@ class Timeline {
       ctx.fillRect(a, 0, b - a, RULER_H);
       ctx.globalAlpha = 1;
     }
+    // Past the end of the video.
+    const end = Math.max(0, seqEnd(seq) * ppf - this.scrollX);
+    ctx.fillStyle = col.bg;
+    ctx.fillRect(end, 0, w - end, RULER_H);
+
     const fps = Math.max(1, Math.round(seq.fps));
-    const steps = [1, 2, 5, 10, fps, fps * 2, fps * 5, fps * 10, fps * 30, fps * 60, fps * 120, fps * 300, fps * 600, fps * 1800, fps * 3600];
-    const step = steps.find((s) => s * ppf >= 90) ?? steps[steps.length - 1];
-    const minor = step / (step % 5 === 0 ? 5 : step % 2 === 0 ? 2 : 1);
-    ctx.font = '10px system-ui, sans-serif';
+    const { step, parts } = rulerStep(fps, ppf);
+    ctx.font = '11px system-ui, sans-serif';
     ctx.textBaseline = 'top';
-    ctx.fillStyle = col.muted;
-    ctx.strokeStyle = col.border;
-    const first = Math.floor(this.scrollX / ppf / minor) * minor;
+    ctx.strokeStyle = col.muted;
     ctx.beginPath();
-    for (let f = first; f * ppf - this.scrollX < w; f += minor) {
-      const x = Math.round(f * ppf - this.scrollX) + 0.5;
-      const major = f % step === 0;
-      ctx.moveTo(x, major ? 4 : RULER_H - 6);
-      ctx.lineTo(x, RULER_H);
-      if (major) ctx.fillText(formatTimecode(f, seq.fps), x + 4, 4);
+    for (let i = Math.floor(this.scrollX / ppf / step) * parts; (i / parts) * step * ppf - this.scrollX < w; i++) {
+      const x = Math.round((i / parts) * step * ppf - this.scrollX) + 0.5;
+      const major = i % parts === 0;
+      ctx.moveTo(x, major ? 3 : i % parts === parts / 2 ? TIMES_H - 7 : TIMES_H - 4);
+      ctx.lineTo(x, TIMES_H);
+      if (!major) continue;
+      const frame = (i / parts) * step;
+      ctx.fillStyle = frame % fps ? col.muted : col.text;
+      ctx.fillText(shortTime(frame, fps), x + 5, 3);
     }
     ctx.stroke();
-    for (const m of seq.markers) {
+    const markers = [...seq.markers].sort((a, b) => a.frame - b.frame);
+    markers.forEach((m, i) => {
       const x = (m.frame + 0.5) * ppf - this.scrollX;
-      if (x < -80 || x > w + MARKER_W) continue;
+      if (x < -200 || x > w + MARKER_W) return;
       ctx.fillStyle = MARKER_COLOURS[m.color];
       ctx.beginPath();
       ctx.moveTo(x - MARKER_W, RULER_H - 15);
@@ -900,8 +967,17 @@ class Timeline {
       ctx.lineTo(x - MARKER_W, RULER_H - 8);
       ctx.closePath();
       ctx.fill();
-      if (m.name) ctx.fillText(m.name, x + MARKER_W + 3, RULER_H - 15);
-    }
+      // A name ends where the next marker starts.
+      const next = markers[i + 1];
+      const room = next ? (next.frame - m.frame) * ppf - MARKER_W * 2 - 5 : Infinity;
+      if (!m.name || room < 8) return;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(x + MARKER_W + 3, TIMES_H, Math.min(room, w + 200), RULER_H - TIMES_H);
+      ctx.clip();
+      ctx.fillText(m.name, x + MARKER_W + 3, RULER_H - 15);
+      ctx.restore();
+    });
     ctx.fillStyle = col.border;
     ctx.fillRect(0, RULER_H - 1, w, 1);
   }

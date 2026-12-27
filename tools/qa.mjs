@@ -1327,6 +1327,25 @@ Object.assign(scenarios, {
       zooms.push(await zoom());
     }
     check('they zoom in, zoom out and fit the timeline', zooms[1] > zooms[0] && zooms[3] < zooms[2] && zooms[2] < zooms[1] && zooms[4] !== zooms[3], zooms);
+    const ruler = await q("const r = document.querySelector('.timeline-body').getBoundingClientRect(); return [r.left + 176, r.top];");
+    const under = (x) => q(`return (${x} + K.timeline.scrollX) / K.timeline.pxPerFrame;`);
+    const before = [await zoom(), await under(300)];
+    await wheel(ruler[0] + 300, ruler[1] + 8, -600);
+    check('the wheel over the ruler zooms around the mouse', await zoom() > before[0] * 1.5 && Math.abs(await under(300) - before[1]) < 1, [before, await zoom(), await under(300)]);
+    await wheel(ruler[0] + 300, ruler[1] + 8, 600);
+    check('and back', Math.abs(await zoom() - before[0]) < 0.01, await zoom());
+    await key('Backslash');
+    const range = await q("const r = document.querySelector('.zoom-slider input').getBoundingClientRect(); return [r.left, r.width, r.top + r.height / 2, Number(document.querySelector('.zoom-slider input').value)];");
+    const thumb = range[0] + 8 + (range[1] - 16) * range[3] / 1000;
+    const fitZoom = await zoom();
+    await drag([[thumb, range[2]], [thumb + 50, range[2]]]);
+    const slid = await zoom();
+    const at0 = await frame();
+    await key('ArrowRight');
+    check('the zoom slider zooms in, and the arrow keys still move the playhead', slid > fitZoom * 1.5 && await zoom() === slid && await frame() === at0 + 1, [fitZoom, slid, at0, await frame()]);
+    await key('Backslash');
+    await q('await sleep(80);');
+    check('the slider follows the zoom', Math.abs(await q("return Number(document.querySelector('.zoom-slider input').value);") - range[3]) <= 1);
     const rows = await q("return new Set([...document.querySelectorAll('.timeline-toolbar .btn')].map((b) => b.offsetTop)).size;");
     check('the toolbar is one row', rows === 1, rows);
     await q('K.timeline.setTrackHeight(54);');

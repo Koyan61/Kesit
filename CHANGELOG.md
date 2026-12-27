@@ -1,7 +1,14 @@
 # Changelog
 
-## 0.5.3
+## 0.6.0
 
+**Time bar**
+- Times are short: 0:07 instead of 00:00:07:00. When you zoom in, the frames between two seconds are marked as 5f, 10f, 15f.
+- Markers have a line of their own under the times, and a long name no longer runs into the next marker.
+- The part after the end of the video is darker, and dragging in the time bar shows the exact time beside the playhead.
+- Scrolling over the time bar zooms in and out around the mouse. There is also a zoom slider at the bottom left.
+
+**Toolbar**
 - The buttons for track height, collapsing and zoom are icons over the track names now, which frees a row for the preview
   and the tracks. Their names are in the tooltips.
 - The timeline toolbar stays on one row at every window width: in a narrower window the buttons show only their icons.

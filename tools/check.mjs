@@ -571,7 +571,7 @@ const PAGE_PRELUDE = `
   const openAll = async () => { document.querySelectorAll('.inspector details').forEach((d) => (d.open = true)); await sleep(40); };
   const pick = async (ids) => { S.select(ids); await sleep(40); await openAll(); };
   const canvas = document.querySelector('.timeline-canvas');
-  const point = (frame, row, dy) => { const r = canvas.getBoundingClientRect(); return { clientX: r.left + frame * K.timeline.pxPerFrame - K.timeline.scrollX, clientY: r.top + 26 + row * 54 + 3 + dy }; };
+  const point = (frame, row, dy) => { const r = canvas.getBoundingClientRect(); return { clientX: r.left + frame * K.timeline.pxPerFrame - K.timeline.scrollX, clientY: r.top + K.timeline.rowTop(row) + 3 + dy }; };
   const drag = async (from, to) => {
     canvas.dispatchEvent(new MouseEvent('mousedown', { ...from, button: 0, bubbles: true }));
     for (let i = 1; i <= 4; i++) window.dispatchEvent(new MouseEvent('mousemove', { clientX: from.clientX + ((to.clientX - from.clientX) * i) / 4, clientY: from.clientY + ((to.clientY - from.clientY) * i) / 4, bubbles: true }));

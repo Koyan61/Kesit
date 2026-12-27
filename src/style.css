@@ -588,11 +588,35 @@ select:focus-visible,
   background: var(--panel);
 }
 
-/* As wide as the track headers; the bar moves the view along the timeline. */
-.timeline-scroll {
+.timeline-foot {
+  display: flex;
   flex: none;
+  align-items: center;
+  height: 20px;
+  border-top: 1px solid var(--border);
+}
+
+/* As wide as the track headers. */
+.zoom-slider {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  width: 176px;
+  padding: 0 8px;
+  color: var(--muted);
+}
+
+.zoom-slider input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Moves the view along the timeline. */
+.timeline-scroll {
+  flex: 1;
+  min-width: 0;
   height: 12px;
-  margin-left: 176px;
   overflow-x: scroll;
   overflow-y: hidden;
   background: var(--panel);
@@ -609,7 +633,7 @@ select:focus-visible,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 26px;
+  height: 36px;
   padding: 0 4px;
   border-bottom: 1px solid var(--border);
   background: var(--panel);
@@ -620,7 +644,7 @@ select:focus-visible,
 }
 
 .ruler-corner .btn {
-  height: 22px;
+  height: 26px;
   padding: 0 3px;
 }
 

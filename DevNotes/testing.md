@@ -152,10 +152,16 @@ Dev builds expose `window.kesit`; a release build does not, so the scripts canno
   paths in 0.2.1 to 0.5.1); the script shortens them and fails when the finished file still has one.
 - `qa-cli.mjs` all passed, Life good animated exports the same as in 0.5.0, and the Desktop shortcut leaves one window.
 
-## 0.5.3: buttons over the track names
+## 0.6.0: buttons over the track names, clearer time bar
 
 - The row of new track buttons was clutter (user feedback), and the corner beside the ruler was empty. Collapse, height, fit
   and zoom are icons there now (`corner` in `timeline.ts`); their hidden words stay for the checks and the tooltips.
 - Width the toolbar needs with all words: about 1510 px in English, 1610 in Turkish. Up to 1620 px the tools lose their words,
   up to 1400 all buttons do. Measured at eight widths from 900 to 1920 in both languages: always one row.
 - `qa.mjs` tracks (41), edit, keys, panels, more, markers, subs, nest and sound passed, `check.mjs` 328 of 328.
+- Time bar: `rulerStep` picks steps that divide a second evenly (so every second gets a label at any frame rate) and at least
+  64 px apart; `shortTime` writes them. The ruler is 36 px high, times above and markers under them.
+- Zoom slider: logarithmic, from half the fit zoom to `MAX_PPF`; it lets go of the focus after a drag so the arrow keys move
+  the playhead again. A plain wheel zooms over the ruler and still scrolls over the tracks.
+- "Fit tracks" rounded the height up and could leave 2 px to scroll; it rounds down now.
+- Test profiles must start fresh: one ended by force kept Turkish and failed the English checks of the next run.
